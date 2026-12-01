@@ -207,7 +207,7 @@ const SYSTEM_PROMPT = [
   '要求：1) 必须逐字转录页面上的所有可见文字，包括每一道题、每个小题、每个选项，严禁省略、跳过或概括；',
   '2) 数学公式使用 LaTeX：行内公式用 $...$，独立成行的公式用 $$...$$；',
   '3) 表格用 Markdown 表格语法；',
-  '4) 页面中任何插图、图形、线段图、照片，都必须在原文对应位置单独输出一行图片占位符 ![图]()，不要自己编号；严禁把图片改写成文字描述（[回收标志图标]、[示意图]、(几何图形：包含点 A、B、C) 这类写法一律禁止），也严禁遗漏图片；',
+  '4) 页面中任何插图、图形、线段图、照片，都必须在原文对应位置单独输出一行图片占位符 ![图]()，不要自己编号；严禁把图片改写成文字描述（[回收标志图标]、[示意图]、(几何图形：包含点 A、B、C)、（此处插图描述：…）这类写法一律禁止），也严禁遗漏图片；',
   '5) 填空的横线统一写成 4 个全角下划线 ＿＿＿＿，不要用空格、英文下划线或省略；',
   '6) ∠、△、⊥、∥、°、≈、≌、′ 等数学符号直接写 Unicode 字符，不要包进 $...$，避免公式转换出错；',
   '7) 选项 A/B/C/D 即使原卷用的是艺术字或图片，也要照字形写出文字；',
@@ -728,7 +728,10 @@ async function detectScannedFigures(pageNo){
       }
       if(sy0<0)continue;
       const sh=sy1-sy0+1;                    // 段内墨迹的真实高度
-      if(sh<minBandH*0.8)continue;            // 只有一行字那么高 → 不是图
+      // 高度下限放到 0.62：选择题的四个"视图"小图只有 1.4cm 高，
+      // 按 0.8 卡会把 C、D 两个直接丢掉（第 4 题就是这么只剩 A、B 的）。
+      // 纯文字块由后面的字形密度检查兜底，这里放宽不会放进正文。
+      if(sh<minBandH*0.62)continue;
       const fill=area/(w*(y1-y0+1)), ar=w/sh;
       if(ar<0.3||ar>8)continue;
       if(w*h>W*H*0.5)continue;
@@ -741,9 +744,11 @@ async function detectScannedFigures(pageNo){
       segsOfBand.push({x0,y0:sy0,x1,y1:sy1,ok:true});
       cand.push({x0,y0:sy0,x1,y1:sy1});
     }
-    // 同一排里已经有 2 张以上确认是图 → 同排其余"够宽且和它们一样高"的段也认作图。
+    // 同一排里只要确认了 1 张图 → 同排其余"够宽且和它一样高"的段也认作图。
     // 高度这个条件很关键：它把同一行里的字母（只有 30px 高）挡在外面。
-    if(segsOfBand.filter(g=>g.ok).length>=2){
+    // 原来是"≥2 张才补"，第 4 题的四个视图会被算成一段(A、B 相连)，
+    // 于是 ok 只有 1 个，右边那两个视图(C、D)直接被丢掉。
+    if(segsOfBand.filter(g=>g.ok).length>=1){
       const refH=Math.max(...segsOfBand.filter(g=>g.ok).map(g=>g.y1-g.y0+1));
       for(const g of segsOfBand){
         if(g.ok)continue;
@@ -775,10 +780,60 @@ async function detectScannedFigures(pageNo){
     if(ny0>=0){c.y0+=ny0;c.y1=c.y0-ny0+ny1}
     else{c.y0=-1}
   }
-  const cand2=cand.filter(c=>c.y0>=0&&c.y1>c.y0&&(c.x1-c.x0+1)>=46*K&&(c.y1-c.y0+1)>=minBandH);
-  cand.length=0;cand.push(...cand2);
+  const cand2=cand.filter(c=>c.y0>=0&&c.y1>c.y0&&(c.x1-c.x0+1)>=46*K&&(c.y1-c.y0+1)>=Math.round(minBandH*0.62));
+  // 带框表格不是插图：又宽又扁 + 至少两条通栏横线。
+  // 之前第 7 题的"人数 / 阅读课外书的数量"表就被当成一张图，
+  // 连上下两行正文一起裁进 Word，和正文重复了一遍。
+  const isRuledTable=c=>{
+    const w=c.x1-c.x0+1,h=c.y1-c.y0+1;
+    if(w<W*0.55||h>w*0.42)return false;
+    let rules=0;
+    for(let y=c.y0;y<=c.y1;y++){
+      let run=0,mx=0;const off=y*W;
+      for(let x=c.x0;x<=c.x1;x++){
+        if(ink[off+x]){run++;if(run>mx)mx=run}else run=0;
+      }
+      if(mx>=w*0.9)rules++;
+    }
+    return rules>=2;
+  };
+  const keptCand=cand2.filter(c=>!isRuledTable(c));
+  if(keptCand.length!==cand2.length)logLine('第 '+(pageNo+1)+' 页：跳过 '+(cand2.length-keptCand.length)+' 个带框表格（不是插图）。');
+  cand.length=0;cand.push(...keptCand);
+  // 裁到的是"文字块"还是"插图"？字形密度是最稳的判据：表格/题目文字整片
+  // 都是字号大小的连通块，密度在 1 个/千像素上下；几何图只有几个顶点字母，
+  // 实测 0.2~0.45。阈值取 0.8，只挡"整张都是字"的情况。
+  const glyphDensity=(x0,y0,x1,y1)=>{
+    const w=x1-x0+1,h=y1-y0+1;
+    if(w<40||h<20)return {g:0,d:0};
+    const sub=new Uint8Array(w*h);
+    for(let y=0;y<h;y++){
+      const off=(y0+y)*W;
+      for(let x=0;x<w;x++)sub[y*w+x]=ink[off+x0+x];
+    }
+    const seen=new Uint8Array(w*h),stk=new Int32Array(w*h);
+    let glyphs=0;
+    for(let s=0;s<w*h;s++){
+      if(!sub[s]||seen[s])continue;
+      let sp=0;stk[sp++]=s;seen[s]=1;
+      let miny=1e9,maxy=-1,minx=1e9,maxx=-1;
+      while(sp>0){
+        const q2=stk[--sp],yy=(q2/w)|0,xx=q2-yy*w;
+        if(yy<miny)miny=yy;if(yy>maxy)maxy=yy;
+        if(xx<minx)minx=xx;if(xx>maxx)maxx=xx;
+        if(xx>0&&sub[q2-1]&&!seen[q2-1]){seen[q2-1]=1;stk[sp++]=q2-1}
+        if(xx<w-1&&sub[q2+1]&&!seen[q2+1]){seen[q2+1]=1;stk[sp++]=q2+1}
+        if(yy>0&&sub[q2-w]&&!seen[q2-w]){seen[q2-w]=1;stk[sp++]=q2-w}
+        if(yy<h-1&&sub[q2+w]&&!seen[q2+w]){seen[q2+w]=1;stk[sp++]=q2+w}
+      }
+      const ch=maxy-miny+1,cw=maxx-minx+1;
+      if(ch>=9&&ch<=34&&cw<=34)glyphs++;
+    }
+    return {g:glyphs,d:glyphs/((w*h)/1000)};
+  };
   cand.sort((a,b)=>a.y0-b.y0||a.x0-b.x0);
   const out=[];
+  let skippedText=0;
   for(const b of cand){
     const pad=Math.round(9*K);
     let sx=Math.max(0,b.x0-pad),sy=Math.max(0,b.y0-pad);
@@ -792,7 +847,8 @@ async function detectScannedFigures(pageNo){
         for(let xx=sx;xx<ex;xx++)n2+=ink[off+xx];
         rr[yy-sy]=n2;
       }
-      let keep0=-1,keep1=-1,yy=0;
+      const bandList=[];
+      let yy=0;
       while(yy<rr.length){
         if(!rr[yy]){yy++;continue}
         const s0=yy;let gg=0;
@@ -800,13 +856,25 @@ async function detectScannedFigures(pageNo){
           if(!rr[yy]){gg++;if(gg>gapY)break}else gg=0;
           yy++;
         }
-        const s1=yy-gg-1;
-        if(s1-s0+1>=Math.round(8*K)){if(keep0<0)keep0=s0;keep1=s1}
+        bandList.push([s0,yy-gg-1]);
       }
-      if(keep0>=0){sy=Math.max(0,sy+keep0-3);ey=Math.min(H,sy+keep1-keep0+6)}
+      // 只留"跟主图差不多高"的横带。原裁框上下常把紧挨着的单行文字卷进来
+      // （"（结果取整数，参考数据：…）"、"为____cm." 这种 20px 高的行），
+      // 按最大带的 34% 卡一刀就能剔掉，图的组成部分（上下分块）仍都留着。
+      const maxBandH=Math.max(0,...bandList.map(b=>b[1]-b[0]+1));
+      const keepBands=bandList.filter(b=>{
+        const h=b[1]-b[0]+1;
+        return h>=Math.round(8*K)&&h>=Math.max(maxBandH*0.34,Math.round(14*K));
+      });
+      if(keepBands.length){
+        const top=keepBands[0][0],bot=keepBands[keepBands.length-1][1];
+        sy=Math.max(0,sy+top-3);ey=Math.min(H,sy+(bot-top)+6);
+      }
     }
     const w=ex-sx,h=ey-sy;
     if(w<8||h<8)continue;
+    const gs=glyphDensity(sx,sy,ex-1,ey-1);
+    if(gs.g>=30&&gs.d>=0.8){skippedText++;continue}   // 整张都是字 → 表格/文字块，不是插图
     const c2=document.createElement('canvas');
     c2.width=w;c2.height=h;
     c2.getContext('2d').drawImage(cv,sx,sy,w,h,0,0,w,h);
@@ -829,6 +897,7 @@ async function detectScannedFigures(pageNo){
   const ordered=[];
   for(const r of rows){r.items.sort((a,b)=>a.x-b.x);ordered.push(...r.items)}
   out.length=0;out.push(...ordered);
+  if(skippedText)logLine('第 '+(pageNo+1)+' 页：跳过 '+skippedText+' 处"满页文字"（表格/文字块，不是插图）。');
   if(out.length)logLine('第 '+(pageNo+1)+' 页：扫描件版面分析找到 '+out.length+' 张插图');
   return out;
 }
@@ -1023,9 +1092,16 @@ async function analyzeLayout(pageNo){
   }
   const joined=items.map(i=>i.str).join('');
   const chars=joined.replace(/\s/g,'').length;
-  const hasText=chars>=50&&readableRatio(joined)>=0.6;
 
   const {images,blanks}=await pagePrimitives(page,pageH);
+  // 整页扫描图判据：有一张图盖住了 ≥80% 的页面，这一页就是"拍下来的纸"。
+  // 这种页面上出现的文字层，基本都是扫描/OCR 软件塞进去的垃圾（"刀""主""革史学"
+  // 这类），按它重建版式只会得到错乱的整段文字。宁可用视觉模型重认。
+  const scanCover=Math.max(0,...images.map(b=>b.w*b.h))/(pageW*pageH||1);
+  const pageScan=scanCover>=0.80;
+  const hasText=!pageScan&&chars>=50&&readableRatio(joined)>=0.6;
+  if(pageScan&&chars>=50)logLine('第 '+(pageNo+1)+' 页是整页扫描图（'+
+    Math.round(scanCover*100)+'% 面积），忽略其低质量 OCR 文字层，改走视觉识别。');
   const groups=groupBoxes(images,6);
   const figBoxes=groups.filter(b=>isFigureBox(b)&&b.w*b.h<pageW*pageH*0.55);
   const inlBoxes=groups.filter(g=>!isFigureBox(g));
@@ -2014,6 +2090,20 @@ function cleanMarkdown(md){
      .replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>');
   // 只删白名单里的标签，避免把正文里的 "<10" 之类误删
   s=s.replace(/<\/?(?:div|span|p|br|table|thead|tbody|tr|td|th|font|b|i|u|strong|em|center|section|article)\b[^>]*>/gi,'');
+  // 模型有时不写图片占位，改写成一句"图片说明"：
+  //   （此处插图描述：圆中，直径AB水平放置…）
+  //   （与左图相同，仅作为备用参考）
+  // 这些是给模型自己看的备注，排到正文里就是一段莫名其妙的括号文字。
+  // 只认"整行就是一句图注"且带图/插画味词的情况，"（图中各点均在同一平面内）"
+  // 这种原卷真有的括注不受影响。
+  s=s.replace(/[（(]\s*此处[^（()）]{0,200}[）)]/g,'');
+  s=s.split('\n').filter(l=>{
+    const t=l.trim();
+    if(!/^[（(][^（()）]{6,200}[）)]$/.test(t))return true;
+    const figWords=/此处|该图|上图|下图|插图|图片|图示|示意图/.test(t);
+    const noteWords=/描述|说明|示意|备用|参考|相同|如原图/.test(t);
+    return !(figWords&&noteWords);
+  }).join('\n');
   return s;
 }
 
@@ -2156,7 +2246,9 @@ async function buildDocxChildren(markdown,images,opts){
     // 首页开头一两行是卷头（"2023 年下期期末质量监测评估样卷 / 八年级数学"）：
     // 原卷是大字加粗居中，按正文 10.5pt 排会认不出来，这里还原成标题
     if(opts.firstPage&&headTitle<2&&children.length===headTitle){
-      const t=line;
+      // 模型常把卷头写成 "# 岳池县诊断性检测（二）"，标题分支在下面，
+      // 这里先吃掉 markdown 标记，否则 '#' 会原样印到标题上
+      const t=line.replace(/^#{1,6}\s*/,'').trim();
       if(t.length<=30&&!/[，。；：？！]/.test(t)&&!/^\d{1,2}\s*[.．、]/.test(t)&&!/^[一二三四五六七八九十]+、/.test(t)){
         children.push(new D.Paragraph({alignment:D.AlignmentType.CENTER,spacing:{before:headTitle?60:120,after:headTitle?120:60},
           children:[new D.TextRun({text:t,font:'黑体',size:headTitle?28:36,bold:true})]}));
