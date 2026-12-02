@@ -206,17 +206,18 @@ const SYSTEM_PROMPT = [
   '你是一名文档识别助手，负责把试卷页面精确、完整转成 Markdown。',
   '要求：1) 必须逐字转录页面上的所有可见文字，包括每一道题、每个小题、每个选项，严禁省略、跳过或概括；',
   '2) 数学公式使用 LaTeX：行内公式用 $...$，独立成行的公式用 $$...$$；',
-  '3) 表格用 Markdown 表格语法；',
+  '3) 表格用 Markdown 表格语法（| 表头 | 表头 | 分隔行 | 数据 |）；特别是统计题里的频数/频率表、人数统计表这类「两行表头 + 一行数据」的小表，必须用 | 还原成真正的表格，严禁把表头和数据拆成一句一句的孤立文字（例如「人数 3 4 8 5 / 数量 12 13 15 18」必须写成带 | 的表格，不能拆成 10 行散字）；',
   '4) 页面中任何插图、图形、线段图、照片，都必须在原文对应位置单独输出一行图片占位符 ![图]()，不要自己编号；严禁把图片改写成文字描述（[回收标志图标]、[示意图]、(几何图形：包含点 A、B、C)、（此处插图描述：…）这类写法一律禁止），也严禁遗漏图片；',
   '5) 填空的横线统一写成 4 个全角下划线 ＿＿＿＿，不要用空格、英文下划线或省略；',
   '6) ∠、△、⊥、∥、°、≈、≌、′ 等数学符号直接写 Unicode 字符，不要包进 $...$，避免公式转换出错；',
-  '7) 选项 A/B/C/D 即使原卷用的是艺术字或图片，也要照字形写出文字；',
+  '7) 选项 A/B/C/D 即使原卷用的是艺术字或图片，也要照字形写出文字；但若某个选项本身是图形（如三视图的小方格图、几何图形、函数图象等），必须在该选项位置输出图片占位符 ![图]()，同时仍写出字母 A/B/C/D 作标注，绝不能因为它是图就只写字母丢掉图形；',
   '8) 只输出 Markdown 本身，不要任何解释、不要加代码围栏，也不要输出 HTML 标签；',
   '9) 若一次输入多页，每页开头必须单独写 ===PAGE:n===（n 从 1 开始），再输出该页 Markdown；',
   '10) 输出必须写到页面最后一个字为止，最后一道题的最后一问不能省略；宁可公式写得简略，也不要截断内容；',
   '11) 答题卡页上的每个小题作答框（如 17. 18. 19. 20. 21. 22. 23. 24. 25. 26.）都要保留，不得跳过中间任何一道。',
   '12) 每张图下面都必须有一行图题，照抄原件（如「第 3 题图」「图 1」）；并排的几张图，每张下面各写自己的图题，不要合并成一行、不要只写第一个；',
-  '13) 答题卡页的分区标题与题号分值必须照抄原件，不得改写（原卷写「第 21 小题 6 分，第 22、23、24 小题 8 分」就照抄，不准自己重算分数或题号范围）；作答框内已经印好的图形也要按第 4 条输出占位符。'
+  '13) 答题卡页的分区标题与题号分值必须照抄原件，不得改写（原卷写「第 21 小题 6 分，第 22、23、24 小题 8 分」就照抄，不准自己重算分数或题号范围）；作答框内已经印好的图形也要按第 4 条输出占位符。',
+  '14) 图片里辨认不清、拿不准的字，宁可照字形写一个最接近的字，也绝不要写成一个完全不相干的字（例如「数学」不能写成「革史学」、「共 6 页」不能写成「头 6 页」、「y=k/x」不能写成「y=－主」）；数学符号、下标、分式看仔细再写，下标数字单独写对（k₁、k₂、x² 等）。'
 ].join('');
 
 const $ = (id) => document.getElementById(id);
@@ -463,18 +464,27 @@ $('nextBtn').addEventListener('click',()=>{currentPage++;showPage()});
 
 let pageRenderCache={};
 const pageHeights={};   // pageNo -> 页高(pt)，用于把插图钉到正确的纵向位置
-async function renderPage(pageNo){
-  const scale=parseFloat($('scale').value)||2;
-  const key=pageNo+'@'+scale;
+async function renderPage(pageNo, opts){
+  opts=opts||{};
+  const scale=opts.scale||parseFloat($('scale').value)||2;
+  const fmt=opts.format||'jpeg';
+  const key=pageNo+'@'+scale+'@'+fmt;
   if(pageRenderCache[key])return pageRenderCache[key];
   const page=await pdfDoc.getPage(pageNo+1);
   const viewport=page.getViewport({scale});
   const canvas=document.createElement('canvas');
   canvas.width=Math.floor(viewport.width);canvas.height=Math.floor(viewport.height);
   await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
-  const url=canvas.toDataURL('image/jpeg',0.92);
+  const url=fmt==='png'?canvas.toDataURL('image/png'):canvas.toDataURL('image/jpeg',0.92);
   pageRenderCache[key]=url;
   return url;
+}
+// 视觉识别专用：整页扫描图用更高倍率 + 无损 PNG，尽量保住数学公式小下标、分式、坐标的细节，
+// 降低低分辨率扫描件被 OCR 成乱码（"革史学""头6页""A(l，刀"这类）的概率。
+async function renderPageForOCR(pageNo){
+  const base=parseFloat($('scale').value)||2;
+  const scale=Math.max(3, Math.min(4, base*1.8));
+  return renderPage(pageNo,{scale,format:'png'});
 }
 function cropDataUrl(dataUrl,x,y,w,h){
   return new Promise((res,rej)=>{
@@ -779,6 +789,49 @@ async function detectScannedFigures(pageNo){
     }
     if(ny0>=0){c.y0+=ny0;c.y1=c.y0-ny0+ny1}
     else{c.y0=-1}
+  }
+  // 收缩到"主带"后再按列投影二次切分：选择题的并排视图（第 4 题 A/B/C/D）
+  // 下方紧跟着字母标注 A B C D，字母墨迹在整行带列投影时填掉了 A、B 之间的
+  // 空白缝，导致它们被并成一大块。收缩去掉字母行后，视图本体之间的竖向空白
+  // 就露出来了，这里重新切一刀把并排的视图分开。
+  {
+    const splitCand=[];
+    for(const c of cand){
+      if(c.y0<0||c.y1<=c.y0)continue;
+      const cw=c.x1-c.x0+1;
+      if(cw<72*K)continue;               // 太窄的段没有"并排两张"的可能，跳过
+      // 段内重新做列投影（只在收缩后的 y 范围内统计）
+      const colInk=new Int32Array(cw);
+      for(let x=c.x0;x<=c.x1;x++){
+        let n2=0;
+        for(let y=c.y0;y<=c.y1;y++)n2+=ink[y*W+x];
+        colInk[x-c.x0]=n2;
+      }
+      // 找段内的贯穿竖缝（这段范围内全空白的连续列）
+      const seams=[];
+      let x=0;
+      while(x<cw){
+        if(colInk[x]>0){x++;continue}
+        const s0=x;while(x<cw&&colInk[x]===0)x++;
+        if(x-s0>=Math.round(4*K))seams.push({s:s0,e:x});
+      }
+      if(seams.length<1){splitCand.push(c);continue}
+      // 只在"能把两侧都留够宽度"的缝上切
+      const parts=[];
+      let start=0;
+      for(const sm of seams){
+        const mid=Math.floor((sm.s+sm.e)/2);
+        const leftW=mid-start, rightW=cw-mid;
+        if(leftW>=36*K&&rightW>=36*K){
+          parts.push({x0:c.x0+start,x1:c.x0+mid-1,y0:c.y0,y1:c.y1});
+          start=mid+1;
+        }
+      }
+      if(cw-start>=36*K)parts.push({x0:c.x0+start,x1:c.x1,y0:c.y0,y1:c.y1});
+      if(parts.length>1)splitCand.push(...parts);
+      else splitCand.push(c);
+    }
+    cand.length=0;cand.push(...splitCand);
   }
   const cand2=cand.filter(c=>c.y0>=0&&c.y1>c.y0&&(c.x1-c.x0+1)>=46*K&&(c.y1-c.y0+1)>=Math.round(minBandH*0.62));
   // 带框表格不是插图：又宽又扁 + 至少两条通栏横线。
@@ -1641,7 +1694,7 @@ async function callVisionApiRetry(items){
  * 这时立刻单独重认这一页（一页一请求，没有归属歧义）。
  */
 async function recognizePageStrict(p){
-  const it={page:p,dataUrl:await renderPage(p)};
+  const it={page:p,dataUrl:await renderPageForOCR(p)};
   let md=stripPageMarkers(await callVisionApiRetry([it]));
   const claim=claimedPageNo(md);
   if(claim&&claim!==p+1){
@@ -2104,7 +2157,62 @@ function cleanMarkdown(md){
     const noteWords=/描述|说明|示意|备用|参考|相同|如原图/.test(t);
     return !(figWords&&noteWords);
   }).join('\n');
+  s=reassembleStatsTables(s);
   return s;
+}
+
+/**
+ * 把模型拆散的统计表重新拼回 Markdown 表格。
+ * 典型形态（第 7 题人数统计表）被 OCR 成：
+ *   人数
+ *   3 / 4 / 8 / 5
+ *   阅读课外书的数量/本
+ *   12 / 13 / 15 / 18
+ * 判据：一个「标签行」（纯中文/含"数量/本"这类说明、不含数字）后面紧跟 2~6 个
+ * 短数字行；再出现第二个标签行 + 同样数量的数字行，就当作一张两行表头的统计表
+ * 拼回 | 表头 | 数据 |。只有数字长度明显是"一行一格"（≤4 字符）才重拼，
+ * 避免把正常的连续计算题误判。
+ */
+function reassembleStatsTables(md){
+  const lines=String(md||'').split('\n');
+  const isLabel=l=>{
+    const t=String(l||'').trim();
+    if(!t||t.length>40)return false;
+    // 标签行：不含纯数字串，含中文或"本/个/人"等单位词
+    return /[一-鿿]/.test(t)&&!/\d/.test(t);
+  };
+  const isNumCell=l=>{
+    const t=String(l||'').trim();
+    return t&&t.length<=6&&/^\d+([.．,，]\d+)?$/.test(t);
+  };
+  const out=lines.slice();
+  for(let i=0;i<out.length-2;i++){
+    if(!isLabel(out[i]))continue;
+    // 标签后的连续数字行
+    let j=i+1,nums1=[];
+    while(j<out.length&&isNumCell(out[j])&&nums1.length<6){nums1.push(out[j].trim());j++}
+    if(nums1.length<2)continue;
+    // 第二个标签 + 同数量数字
+    let k=j;
+    while(k<out.length&&!isLabel(out[k])&&!isNumCell(out[k]))k++;   // 跳过空行
+    if(k>=out.length||!isLabel(out[k]))continue;
+    let m=k+1,nums2=[];
+    while(m<out.length&&isNumCell(out[m])&&nums2.length<6){nums2.push(out[m].trim());m++}
+    if(nums2.length!==nums1.length)continue;
+    // 数字本身不能是连续大题号（1、2、3、4 递增）——那种是题号不是表格
+    const seq=arr=>arr.every((v,idx)=>idx===0||parseInt(v)===parseInt(arr[idx-1])+1);
+    if(seq(nums1)&&seq(nums2))continue;
+    // 拼成表格：第一个标签是"行标签列"，其余是数据列
+    const cols=nums1.length;
+    const sep='| '+Array(cols+1).fill('---').join(' | ')+' |';
+    const line0='| '+out[i].trim()+' | '+nums1.join(' | ')+' |';
+    const line1='| '+out[k].trim()+' | '+nums2.join(' | ')+' |';
+    // 第一行作表头，分隔行紧跟其后，第二行是数据
+    const table=line0+'\n'+sep+'\n'+line1;
+    out.splice(i, m-i, table);
+    return reassembleStatsTables(out.join('\n'));
+  }
+  return out.join('\n');
 }
 
 async function buildDocxChildren(markdown,images,opts){
@@ -2526,7 +2634,7 @@ $('startBtn').addEventListener('click',async()=>{
       for(const batch of batches){
         setProgress(Math.floor(done/pages*85),'第 '+(batch[0]+1)+'-'+(batch[batch.length-1]+1)+' 页：渲染中…');
         const items=[],pageImages={};
-        for(const p of batch){items.push({page:p,dataUrl:await renderPage(p)});pageImages[p]=await extractPageImages(p)}
+        for(const p of batch){items.push({page:p,dataUrl:await renderPageForOCR(p)});pageImages[p]=await extractPageImages(p)}
         if(batch.length===1){
           // 逐页模式：一页一请求，没有页归属歧义，仍做页脚页码自检
           const p=batch[0];
