@@ -488,22 +488,58 @@ async function renderPage(pageNo, opts){
 // 超大页面（如扫描成 53×74cm 的 2019 一诊卷，1517×2104pt）会被自动压回 4096 以内，
 // 避免"3.6 倍率 → 5460px → 服务端降采样 → 公式全糊"的回归。
 const OCR_MAX_EDGE = 4096;   // 多模态模型单图最长边上限
-async function renderPageForOCR(pageNo){
-  const base=parseFloat($('scale').value)||2;
-  let scale=Math.max(3, Math.min(4, base*1.8));
-  // 用页面 1:1 尺寸估算最长边，据此把 scale 压到不超限
+/**
+ * 读页面里占满整页的那张底图的原始像素分辨率，返回其相对页面 pt 的倍率。
+ * 扫描件就是「一张图铺满整页」，底图分辨率 ÷ 页面尺寸 = 原生倍率；渲染超过这个
+ * 倍率都是在做无效插值放大（信息量没增加，反而把字糊软）。
+ */
+async function pageNativeScale(pageNo){
   try{
     const page=await pdfDoc.getPage(pageNo+1);
     const v1=page.getViewport({scale:1});
-    const maxEdge=Math.max(v1.width, v1.height);
-    if(maxEdge*scale>OCR_MAX_EDGE){
-      scale=OCR_MAX_EDGE/maxEdge;
-      // 保持相对清晰，最低 1.5 倍率兜底（超大页面本来就分辨率充足）
-      if(scale<1.5)scale=1.5;
+    const pageW=v1.width, pageH=v1.height;
+    const ops=await page.getOperatorList();
+    const P=pdfjsLib.OPS;
+    let best=0, bestArea=0;
+    for(let i=0;i<ops.fnArray.length;i++){
+      const fn=ops.fnArray[i];
+      if(fn!==P.paintImageXObject&&fn!==P.paintJpegXObject&&fn!==P.paintInlineImageXObject&&fn!==P.paintImageMaskXObject)continue;
+      const a=ops.argsArray[i];
+      let obj=null;
+      if(fn===P.paintInlineImageXObject){obj=a&&a[0]&&a[0].data?{width:a[0].width,height:a[0].height}:null}
+      else{const key=a&&a[0];if(key!=null){try{obj=page.objs.get(key)}catch(e){obj=null}}}
+      if(!obj||!obj.width||!obj.height)continue;
+      const area=obj.width*obj.height;
+      if(area>bestArea){bestArea=area;best=obj}
     }
-  }catch(e){/* 拿不到页面尺寸就用上面的默认倍率 */}
-  // 用高质量 JPEG（0.95）而非 PNG：扫描件本身有噪点，PNG 无损会把这些噪点也完整保留，
-  // 体积翻倍（3~4MB）却对 OCR 无益；JPEG 压掉噪点后更小、更干净，公式细节在 0.95 下仍清晰。
+    if(best){
+      // 底图原生倍率 = 底图宽 / 页面宽（宽高比一致时取宽即可；取 min 防裁剪）
+      const sx=best.width/pageW, sy=best.height/pageH;
+      const native=Math.min(sx,sy);
+      if(native>0.5)return native;   // 有效底图（面积足够大才可信）
+    }
+  }catch(e){}
+  return 0;   // 拿不到就返回 0，由调用方兜底
+}
+async function renderPageForOCR(pageNo){
+  const base=parseFloat($('scale').value)||2;
+  let scale=Math.max(3, Math.min(4, base*1.8));
+  const native=await pageNativeScale(pageNo);
+  if(native>0){
+    // 关键：不放大到超过底图原生分辨率。超大页面（A3 扫描件）底图倍率只有 1.6~1.7，
+    // 硬放大到 3.2 只是插值糊掉；直接按底图原生倍率渲染，才是它真正的清晰度上限。
+    scale=Math.min(scale, native);
+  }else{
+    // 拿不到底图分辨率（比如是文字层页面）才走原来的 4096 上限逻辑
+    try{
+      const page=await pdfDoc.getPage(pageNo+1);
+      const v1=page.getViewport({scale:1});
+      const maxEdge=Math.max(v1.width, v1.height);
+      if(maxEdge*scale>OCR_MAX_EDGE)scale=OCR_MAX_EDGE/maxEdge;
+    }catch(e){}
+  }
+  if(scale<1)scale=1;
+  // 用高质量 JPEG（0.95）：扫描件本身有噪点，PNG 无损会把噪点也保留，体积翻倍却无益。
   return renderPage(pageNo,{scale,format:'jpeg',quality:0.95});
 }
 function cropDataUrl(dataUrl,x,y,w,h){
