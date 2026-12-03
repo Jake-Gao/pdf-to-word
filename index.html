@@ -820,6 +820,23 @@ async function detectScannedFigures(pageNo){
         if(g.ok)continue;
         if((g.x1-g.x0+1)>=36*K&&(g.y1-g.y0+1)>=refH*0.62)cand.push(g);
       }
+    }else{
+      // 一排里全是"窄/空心"的段（ok 全 false）：这往往是选择题的选项图形——
+      // 球、圆锥、圆台、三棱柱这类线条画单个又窄又不实心，全被 w>=85*K/fill>0.45
+      // 挡掉。但只要同一排有 ≥2 个「并排、宽度相近、高度相近」的段，就认定它们是
+      // 并排的选项图，全部认作插图，避免第 2 题四个立体图选项整个丢失。
+      const segs=segsOfBand.filter(g=>(g.x1-g.x0+1)>=36*K&&(g.y1-g.y0+1)>=minBandH*0.62);
+      if(segs.length>=2){
+        const hs=segs.map(g=>g.y1-g.y0+1).sort((a,b)=>a-b);
+        const midH=hs[Math.floor(hs.length/2)];
+        const similarH=segs.filter(g=>{
+          const h=g.y1-g.y0+1;
+          return h>=midH*0.62&&h<=midH*1.6;
+        });
+        if(similarH.length>=2){
+          for(const g of similarH)cand.push({x0:g.x0,y0:g.y0,x1:g.x1,y1:g.y1});
+        }
+      }
     }
   }
   // 段内再按纵向分带，剔掉跟着一起被框进来的矮文字行
@@ -1960,8 +1977,11 @@ function normalizeFigureMentions(md){
     // 3) 行内的图片描述替换成占位符（只认"图/标志/图案"这类词，避免误伤 [a,b] 之类数学写法）
     let l=raw;
     if(l.length<80&&/图|标志|图案|照片|插画/.test(l)){
-      l=l.replace(/[\[【][^\[\]【】\n]{0,20}[\]】]/g,m=>{
-        const inner=m.slice(1,-1).trim();
+      // 关键：负向后顾 (?<!!) 排除已经是占位符的 ![图]() —— 否则下面的 [图]→![图]()
+      // 替换会把 ![图]() 里的 [图] 又套一层，变成 !![图]()()，导致后续 isLetter 匹配失败、
+      // 选项图形（A. ![图]() B. ![图]()）无法和字母行对齐。
+      l=l.replace(/(?<!!)[\[【]([^\[\]【】\n]{0,20})[\]】]/g,(m,inner)=>{
+        inner=(inner||'').trim();
         if(!inner)return '![图]()';
         if(inner.length<=10&&/^图$|图标|标志|图片|插图|示意图|图案|图形|照片|图像|此处略|略$/.test(inner))return '![图]()';
         return m;
