@@ -95,6 +95,7 @@ function normalizeFontName(name){
   if(/calibri/i.test(s))return'Calibri';
   if(/courier/i.test(s))return'Courier New';
   if(/consolas/i.test(s))return'Consolas';
+  if(/^g_d\d+_f\d+$/i.test(s))return'宋体';
   return s.replace(/[-,](Bold|Italic|BoldItalic).*$/i,'')||'宋体';
 }
 function pdfFontInfo(obj,fontName){
@@ -217,7 +218,7 @@ async function extractPageGeometry(pageNo){
       pending={segments};
     }else if(op===O.fill||op===O.fillStroke||op===O.stroke||op===O.shadingFill){if(op!==O.shadingFill){addPath(pending);pending=null}}
     else if(op===O.paintImageXObject||op===O.paintJpegXObject||op===O.paintInlineImageXObject){
-      const m=pdfjsLib.Util.transform(vp.transform,cur),pts=[apply(m,0,0),apply(m,1,0),apply(m,0,1),apply(m,1,1)],xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);images.push({x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys)});
+      const m=pdfjsLib.Util.transform(vp.transform,cur),pts=[apply(m,0,0),apply(m,1,0),apply(m,0,1),apply(m,1,1)],xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);images.push({x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys),objId:a[0]});
     }
   }
   return{pageNo,width:vp.width,height:vp.height,items,lines,images};
@@ -252,7 +253,7 @@ function findRuledTables(geo){
 function makeTable(rows,cols,cells,extra){return normalizeTable(Object.assign({id:uid(),type:'table',rows:Math.max(1,rows|0),cols:Math.max(1,cols|0),cells:cells||[],header:false,border:true},extra||{}))}
 function normalizeTable(t){
   t.rows=clamp(parseInt(t.rows)||1,1,100);t.cols=clamp(parseInt(t.cols)||1,1,40);const occ=Array.from({length:t.rows},()=>Array(t.cols).fill(null)),valid=[];
-  for(const raw of t.cells||[]){const r=clamp(parseInt(raw.r)||0,0,t.rows-1),c=clamp(parseInt(raw.c)||0,0,t.cols-1),rs=clamp(parseInt(raw.rowSpan)||1,1,t.rows-r),cs=clamp(parseInt(raw.colSpan)||1,1,t.cols-c);let free=true;for(let y=r;y<r+rs;y++)for(let x=c;x<c+cs;x++)if(occ[y][x])free=false;if(!free)continue;const cell={r,c,rowSpan:rs,colSpan:cs,text:String(raw.text==null?'':raw.text),bold:!!raw.bold,align:['left','center','right'].includes(raw.align)?raw.align:'left'};if(raw.font)cell.font=raw.font;if(Number.isFinite(Number(raw.fontSize))&&Number(raw.fontSize)>0)cell.fontSize=Number(raw.fontSize);if(raw.italic)cell.italic=!!raw.italic;if(raw.lineHeight)cell.lineHeight=Number(raw.lineHeight);if(raw.margins)cell.margins=raw.margins;if(['top','center','bottom'].includes(raw.verticalAlign))cell.verticalAlign=raw.verticalAlign;valid.push(cell);for(let y=r;y<r+rs;y++)for(let x=c;x<c+cs;x++)occ[y][x]=cell}
+  for(const raw of t.cells||[]){const r=clamp(parseInt(raw.r)||0,0,t.rows-1),c=clamp(parseInt(raw.c)||0,0,t.cols-1),rs=clamp(parseInt(raw.rowSpan)||1,1,t.rows-r),cs=clamp(parseInt(raw.colSpan)||1,1,t.cols-c);let free=true;for(let y=r;y<r+rs;y++)for(let x=c;x<c+cs;x++)if(occ[y][x])free=false;if(!free)continue;const cell={r,c,rowSpan:rs,colSpan:cs,text:String(raw.text==null?'':raw.text),bold:!!raw.bold,align:['left','center','right'].includes(raw.align)?raw.align:'left'};if(raw.font)cell.font=raw.font;if(Number.isFinite(Number(raw.fontSize))&&Number(raw.fontSize)>0)cell.fontSize=Number(raw.fontSize);if(raw.italic)cell.italic=!!raw.italic;if(raw.lineHeight)cell.lineHeight=Number(raw.lineHeight);if(raw.margins)cell.margins=raw.margins;if(['top','center','bottom'].includes(raw.verticalAlign))cell.verticalAlign=raw.verticalAlign;if(Array.isArray(raw.styledLines))cell.styledLines=raw.styledLines;if(raw.sourceText!=null)cell.sourceText=raw.sourceText;if(raw.hideBottomBorder)cell.hideBottomBorder=true;valid.push(cell);for(let y=r;y<r+rs;y++)for(let x=c;x<c+cs;x++)occ[y][x]=cell}
   for(let r=0;r<t.rows;r++)for(let c=0;c<t.cols;c++)if(!occ[r][c]){const cell={r,c,rowSpan:1,colSpan:1,text:'',bold:false,align:'left'};valid.push(cell);occ[r][c]=cell}
   if(Array.isArray(t.colWidths)&&t.colWidths.length===t.cols){const sum=t.colWidths.map(Number).reduce((a,b)=>a+(Number.isFinite(b)?b:0),0);if(Number(t.width)>0&&sum>0&&Math.abs(sum-Number(t.width))>.5)t.colWidths=t.colWidths.map(w=>Number(w)*Number(t.width)/sum)}else if(Number(t.width)>0)t.colWidths=Array.from({length:t.cols},()=>Number(t.width)/t.cols);
   if(Array.isArray(t.rowHeights)&&t.rowHeights.length===t.rows){const sum=t.rowHeights.map(Number).reduce((a,b)=>a+(Number.isFinite(b)?b:0),0);if(Number(t.height)>0&&sum>0&&Math.abs(sum-Number(t.height))>.5)t.rowHeights=t.rowHeights.map(h=>Number(h)*Number(t.height)/sum)}else if(Number(t.height)>0)t.rowHeights=Array.from({length:t.rows},()=>Number(t.height)/t.rows);
@@ -300,12 +301,14 @@ function buildRuledTable(geo,g){
   const t=makeTable(rows,cols,anchors,{x:g.x,y:g.y,width:g.w,height:g.h,colWidths,rowHeights,widths:colWidths.map(w=>w/g.w)});
   for(const it of geo.items){if(it.cx<=g.x||it.cx>=g.x+g.w||it.cy<=g.y||it.cy>=g.y+g.h)continue;let r=ys.findIndex((y,i)=>i<ys.length-1&&it.cy>=y&&it.cy<ys[i+1]),c=xs.findIndex((x,i)=>i<xs.length-1&&it.cx>=x&&it.cx<xs[i+1]);if(r<0)r=rows-1;if(c<0)c=cols-1;const cell=tableCellAt(t,r,c);if(!cell)continue;cell.__items=cell.__items||[];cell.__items.push(it)}
   for(const cell of t.cells){
-    const its=cell.__items||[];delete cell.__items;cell.text=cellText(its);if(!its.length)continue;
+    const its=cell.__items||[];delete cell.__items;cell.text=cellText(its);cell.styledLines=groupTextLines(its);cell.sourceText=cell.text;if(!its.length)continue;
     const style=dominantTextStyle(its);cell.font=style.font;cell.fontSize=style.fontSize;cell.bold=style.bold;cell.italic=style.italic;
     const left=xs[cell.c],right=xs[cell.c+cell.colSpan],top=ys[cell.r],bottom=ys[cell.r+cell.rowSpan],cw=right-left,ch=bottom-top;
     const minX=Math.min(...its.map(i=>i.x)),maxX=Math.max(...its.map(i=>i.x+i.w)),minY=Math.min(...its.map(i=>i.y)),maxY=Math.max(...its.map(i=>i.y+i.h)),textCy=(minY+maxY)/2;
-    cell.margins={top:clamp(minY-top,0,ch*.45),bottom:clamp(bottom-maxY,0,ch*.45),left:clamp(minX-left,0,cw*.45),right:clamp(right-maxX,0,cw*.45)};
-    cell.verticalAlign=Math.abs(textCy-(top+bottom)/2)<ch*.22?'center':textCy<(top+bottom)/2?'top':'bottom';
+    let marginTop=clamp(minY-top,0,ch*.45),marginBottom=clamp(bottom-maxY,0,ch*.45),marginLeft=clamp(minX-left,0,cw*.45),marginRight=clamp(right-maxX,0,cw*.45);
+    if(cell.text.length>80||cell.rowSpan>1||cell.colSpan>1){const maxH=cw*.35,maxV=ch*.35,hs=marginLeft+marginRight,vs=marginTop+marginBottom;if(hs>maxH){const k=maxH/hs;marginLeft*=k;marginRight*=k}if(vs>maxV){const k=maxV/vs;marginTop*=k;marginBottom*=k}}
+    cell.margins={top:marginTop,bottom:marginBottom,left:marginLeft,right:marginRight};
+    cell.verticalAlign=ch>120?'top':Math.abs(textCy-(top+bottom)/2)<ch*.22?'center':textCy<(top+bottom)/2?'top':'bottom';
     const lines=groupTextLines(its);if(lines.length>1){const gaps=lines.slice(1).map((l,i)=>l.y-lines[i].y).filter(g=>g>0);if(gaps.length)cell.lineHeight=gaps.reduce((s,g)=>s+g,0)/gaps.length}
     if(its.every(i=>Math.abs(i.cx-(left+right)/2)<cw*.16))cell.align='center';else if(its.length===1&&/^[¥￥$]?[\d,.\-]+%?$/.test(its[0].text.trim())&&its[0].cx>left+cw*.58)cell.align='right';
   }
@@ -318,19 +321,22 @@ function groupTextLines(items){
   for(const l of lines){l.items.sort((a,b)=>a.x-b.x);l.height=Math.max(...l.items.map(i=>i.fontSize));l.cy=l.y+l.height/2}return lines;
 }
 function joinLineItems(items){
-  items=items.slice().sort((a,b)=>a.x-b.x);let s='';for(let i=0;i<items.length;i++){const it=items[i],t=it.text;if(!s){s=t;continue}const prev=items[i-1],g=it.x-(prev.x+prev.w);if(g>Math.max(1.5,it.fontSize*.16))s+=' ';s+=t}return s.replace(/\s+/g,' ').trim();
+  items=items.slice().sort((a,b)=>a.x-b.x);let s='';for(let i=0;i<items.length;i++){const it=items[i],t=String(it.text||'').replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g,'$1');if(!s){s=t;continue}const prev=items[i-1],g=it.x-(prev.x+prev.w),cjk=/[\u3400-\u9fff]/.test(prev.text)&&/[\u3400-\u9fff]/.test(it.text),threshold=cjk?Math.max(.5,it.fontSize*.25):Math.max(1.5,it.fontSize*.16);if(g>threshold)s+=' ';s+=t}return s.replace(/\s+/g,' ').trim();
 }
 function textOutsideTables(geo,tables){return geo.items.filter(it=>!tables.some(t=>it.cx>t.x&&it.cx<t.x+t.width&&it.cy>t.y&&it.cy<t.y+t.height))}
 function detectUnruledTables(lines,mode,pageW){
   const candidates=[];let group=[];
   const flush=()=>{
-    if(group.length>=2){const counts=group.map(l=>l.segments.length),cols=Math.max(...counts);if(cols>=2&&(group.length>=3||mode==='invoice'||mode==='table'||mode==='exam')){const xs=group.map(l=>l.segments[0].x);if(Math.max(...xs)-Math.min(...xs)<14&&group.every(l=>l.segments.every(s=>s.text.length<=80))){
-      const rows=group.map((l,ri)=>{const cells=[];for(let c=0;c<cols;c++){const s=l.segments[c],style=s?dominantTextStyle(s.items):{font:'宋体',fontSize:l.height,bold:false,italic:false};cells.push({r:ri,c,rowSpan:1,colSpan:1,text:s?s.text:'',font:style.font,fontSize:style.fontSize,bold:!!(s&&s.bold),italic:style.italic,align:'left'})}return cells});
-      const lefts=Array.from({length:cols},(_,c)=>median(group.map(l=>l.segments[c]&&l.segments[c].x).filter(Number.isFinite))),rights=Array.from({length:cols},(_,c)=>median(group.map(l=>l.segments[c]&&l.segments[c].x+l.segments[c].w).filter(Number.isFinite))),colWidths=lefts.map((x,c)=>Math.max(20,(rights[c]||x+40)-x)),x=Math.min(...lefts),right=Math.max(...group.map(l=>Math.max(...l.segments.map(s=>s.x+s.w)))),rowHeights=group.map((l,i)=>i<group.length-1?Math.max(12,group[i+1].y-l.y):Math.max(12,l.height*1.4));
-      candidates.push(makeTable(group.length,cols,rows.flat(),{x,y:group[0].y,width:right-x,height:group[group.length-1].y+group[group.length-1].height-group[0].y,colWidths,rowHeights,widths:colWidths.map(w=>w/colWidths.reduce((a,b)=>a+b,0)),header:false}));
-    }}}group=[];
+    if(group.length<2){group=[];return}const cols=Math.max(...group.map(l=>l.segments.length));if(cols<2||!(group.length>=3||mode==='invoice'||mode==='table'||mode==='exam')){group=[];return}
+    const firstXs=group.filter(l=>!l.mergedRow).map(l=>l.segments[0].x);if(Math.max(...firstXs)-Math.min(...firstXs)>Math.max(28,pageW*.02)||!group.every(l=>l.segments.every(s=>s.text.length<=80))){group=[];return}
+    const rows=group.map((l,ri)=>{const cells=[];if(l.mergedRow){const style=dominantTextStyle(l.items),text=joinLineItems(l.items);cells.push({r:ri,c:0,rowSpan:1,colSpan:cols,text,font:style.font,fontSize:style.fontSize,bold:!!style.bold,italic:style.italic,align:'center',styledLines:groupTextLines(l.items),sourceText:text})}else l.segments.forEach((s,c)=>{const style=dominantTextStyle(s.items),span=l.segments.length===1?cols:c===l.segments.length-1?cols-c:1;cells.push({r:ri,c,rowSpan:1,colSpan:span,text:s.text,font:style.font,fontSize:style.fontSize,bold:!!s.bold,italic:style.italic,align:'left',styledLines:groupTextLines(s.items),sourceText:s.text})});return cells});
+    const left=Math.min(...group.map(l=>l.segments[0].x))-8,right=Math.max(...group.flatMap(l=>l.segments.map(s=>s.x+s.w)))+8,tableWidth=Math.max(40,right-left),columnCenters=Array.from({length:cols},(_,c)=>median(group.map(l=>l.segments[c]).filter(Boolean).map(s=>s.x+s.w/2))),bounds=[left];for(let c=1;c<cols;c++)bounds.push((columnCenters[c-1]+columnCenters[c])/2);bounds.push(right);const ratios=bounds.slice(1).map((x,i)=>Math.max(.05,x-bounds[i])/tableWidth),ratioSum=ratios.reduce((a,b)=>a+b,0),normalizedRatios=ratios.map(r=>r/ratioSum),colWidths=normalizedRatios.map(r=>r*tableWidth),centers=group.map(l=>l.y+l.height/2),ys=[group[0].y-6];for(let i=1;i<group.length;i++)ys.push((centers[i-1]+centers[i])/2);ys.push(group[group.length-1].y+group[group.length-1].height*1.4);const rowHeights=ys.slice(1).map((y,i)=>Math.max(12,y-ys[i]));
+    candidates.push(makeTable(group.length,cols,rows.flat(),{x:left,y:ys[0],width:tableWidth,height:rowHeights.reduce((a,b)=>a+b,0),colWidths,rowHeights,widths:normalizedRatios,header:false,_unruled:true}));group=[];
   };
-  for(const l of lines){const segs=[];let cur=null;for(const it of l.items){if(!cur||it.x-(cur.x+cur.w)>Math.max(12,l.height*1.4)){cur={x:it.x,y:it.y,w:it.w,text:it.text,bold:it.bold,items:[it]};segs.push(cur)}else{cur.w=it.x+it.w-cur.x;cur.items.push(it);cur.text=joinLineItems(cur.items);cur.bold=cur.bold||it.bold}}if(segs.length>=2&&segs[0].text.length<=35)group.push({...l,segments:segs});else flush()}flush();return candidates;
+  for(const l of lines){const segs=[];let cur=null;for(const it of l.items){if(!cur||it.x-(cur.x+cur.w)>Math.max(12,l.height*1.4)){cur={x:it.x,y:it.y,w:it.w,text:it.text,bold:it.bold,items:[it]};segs.push(cur)}else{cur.w=it.x+it.w-cur.x;cur.items.push(it);cur.text=joinLineItems(cur.items);cur.bold=cur.bold||it.bold}}
+    const continuation=group.length>=2&&l.w>pageW*.25&&l.y-group[group.length-1].y<Math.max(80,l.height*3);
+    if(segs.length>=2&&segs[0].text.length<=35)group.push({...l,segments:segs});else if(continuation)group.push({...l,segments:segs,mergedRow:true});else flush();
+  }flush();return candidates;
 }
 function inferMode(text,fileName=''){const s=String(text||'')+' '+String(fileName||'');if(/试卷|答题卡|单选题|多选题|判断题|填空题|解答题|选择题|考试时间|满分|评分标准|第[一二三四五六七八九十百\d]{1,4}[题问]|exam|test\s*paper/i.test(s))return'exam';if(/发票|增值税|价税合计|税额|购买方|销售方|开票日期|税号/.test(s))return'invoice';if(/合同|协议|甲方|乙方|发包|承包|签字|盖章/.test(s))return'contract';if(/表格|报表|明细|合计|品名|规格|数量|单价|金额/.test(s))return'table';return'auto'}
 async function detectDocumentMode(){let text='';for(let p=0;p<Math.min(3,pageCount);p++){const page=await pdfDoc.getPage(p+1),tc=await page.getTextContent();text+=' '+tc.items.map(i=>i.str||'').join(' ')}return inferMode(text,fileName)}
@@ -357,26 +363,40 @@ async function nativeScale(pageNo){
 async function cropImage(pageNo,bbox,maxSize=1400){
   const page=await pdfDoc.getPage(pageNo+1),vp=page.getViewport({scale:1}),scale=Math.min(1.8,2800/Math.max(vp.width,vp.height)),full=await renderPage(pageNo,scale,'png'),img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=full}),x=clamp(bbox[0],0,.99)*img.naturalWidth,y=clamp(bbox[1],0,.99)*img.naturalHeight,w=clamp(bbox[2],.005,1)*img.naturalWidth,h=clamp(bbox[3],.005,1)*img.naturalHeight,rw=Math.min(w,img.naturalWidth-x),rh=Math.min(h,img.naturalHeight-y),sc=Math.min(1,maxSize/Math.max(rw,rh)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(rw*sc));canvas.height=Math.max(1,Math.round(rh*sc));canvas.getContext('2d').drawImage(img,x,y,rw,rh,0,0,canvas.width,canvas.height);return canvas.toDataURL('image/png');
 }
+async function imageObjectToDataUrl(pageNo,objId,maxSize=2200){
+  if(objId==null)return null;try{const page=await pdfDoc.getPage(pageNo+1),obj=await page.objs.get(objId);if(!obj||!obj.width||!obj.height)return null;const scale=Math.min(1,maxSize/Math.max(obj.width,obj.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(obj.width*scale));canvas.height=Math.max(1,Math.round(obj.height*scale));const ctx=canvas.getContext('2d');ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(obj.bitmap||obj,0,0,canvas.width,canvas.height);return canvas.toDataURL('image/png')}catch(e){return null}
+}
+async function imageDataUrlFor(pageNo,im,pageW,pageH,maxSize=1800){return await imageObjectToDataUrl(pageNo,im.objId,maxSize)||await cropImage(pageNo,[im.x/pageW,im.y/pageH,im.w/pageW,im.h/pageH],maxSize)}
+async function extractRedPixels(dataUrl){
+  try{const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=dataUrl}),scale=Math.min(1,1800/Math.max(img.naturalWidth,img.naturalHeight)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);const image=ctx.getImageData(0,0,canvas.width,canvas.height),data=image.data;for(let i=0;i<data.length;i+=4){const r=data[i],g=data[i+1],b=data[i+2],a=data[i+3],score=r-Math.max(g,b);if(r>60&&r>g*1.18&&r>b*1.18&&score>25)data[i+3]=Math.round(clamp(score/90,0,1)*a);else data[i+3]=0}ctx.putImageData(image,0,0);return canvas.toDataURL('image/png')}catch(e){return dataUrl}
+}
+async function analyzeBackgroundGrid(dataUrl){
+  try{const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=dataUrl}),scale=Math.min(1,1400/Math.max(img.naturalWidth,img.naturalHeight)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0,canvas.width,canvas.height);const data=ctx.getImageData(0,0,canvas.width,canvas.height).data,counts=[];for(let y=0;y<canvas.height;y++){let n=0;for(let x=0;x<canvas.width;x++){const i=(y*canvas.width+x)*4;if(data[i+3]>40&&data[i]*.299+data[i+1]*.587+data[i+2]*.114<230)n++}counts.push(n)}const peaks=[];for(let y=1;y<counts.length-1;y++)if(counts[y]>=counts[y-1]&&counts[y]>=counts[y+1]&&counts[y]>canvas.width*.45)peaks.push(y);const groups=[];for(const y of peaks){const g=groups[groups.length-1];if(g&&y-g[g.length-1]<=4)g.push(y);else groups.push([y])}const ys=groups.map(g=>g.reduce((a,b)=>a+b,0)/g.length/canvas.height).filter(v=>v>.12&&v<.9);return{hasGrid:ys.length>=3,ys}}catch(e){return{hasGrid:false,ys:[]}}
+}
 async function classifyImageKind(dataUrl,w,h){
-  try{const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=dataUrl}),canvas=document.createElement('canvas'),scale=Math.min(1,160/Math.max(img.naturalWidth,img.naturalHeight));canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0,canvas.width,canvas.height);const data=ctx.getImageData(0,0,canvas.width,canvas.height).data;let red=0,total=0;for(let i=0;i<data.length;i+=4){const r=data[i],g=data[i+1],b=data[i+2];if(r+g+b>45)total++;if(r>80&&r>g*1.25&&r>b*1.25)red++}const ratio=total?red/total:0,aspect=w/Math.max(1,h);return w>=24&&h>=24&&w<=180&&h<=180&&aspect>.55&&aspect<1.8&&ratio>.08?'seal':'illustration'}catch(e){return'illustration'}
+  try{const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=dataUrl}),canvas=document.createElement('canvas'),scale=Math.min(1,160/Math.max(img.naturalWidth,img.naturalHeight));canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0,canvas.width,canvas.height);const data=ctx.getImageData(0,0,canvas.width,canvas.height).data;let red=0,total=0;for(let i=0;i<data.length;i+=4){const r=data[i],g=data[i+1],b=data[i+2];if(r+g+b>45)total++;if(r>80&&r>g*1.25&&r>b*1.25)red++}const ratio=total?red/total:0,aspect=w/Math.max(1,h);return w>=24&&h>=24&&w<=260&&h<=260&&aspect>.55&&aspect<1.8&&ratio>.08?'seal':'illustration'}catch(e){return'illustration'}
 }
 function extractSideBySideTables(lines,geo){
   const kept=[],tables=[];let group=[];
   const mkSeg=arr=>({x:arr[0].x,y:arr[0].y,w:arr[arr.length-1].x+arr[arr.length-1].w-arr[0].x,items:arr});
   const segmentsFor=l=>{const segs=[];let cur=null;for(const it of l.items.slice().sort((a,b)=>a.x-b.x)){if(!cur||it.x-(cur.x+cur.w)>Math.max(30,geo.width*.06)){cur={x:it.x,y:it.y,w:it.w,items:[it]};segs.push(cur)}else{cur.w=it.x+it.w-cur.x;cur.items.push(it)}}if(segs.length===1){const cut=segs[0].items.findIndex((it,i)=>i>0&&/^(?:日期|甲方|乙方|授权代表|联系人)[：:]/.test(it.text));if(cut>0)segs.splice(0,1,mkSeg(segs[0].items.slice(0,cut)),mkSeg(segs[0].items.slice(cut)))}return segs};
   const compatible=(a,b)=>a.segs.length===b.segs.length&&a.segs.every((s,i)=>Math.abs(s.x-b.segs[i].x)<18);
-  const flush=()=>{if(!group.length)return;const first=group[0],cols=first.segs.length,cells=[];group.forEach((g,r)=>g.segs.forEach((s,c)=>{const style=dominantTextStyle(s.items);cells.push({r,c,rowSpan:1,colSpan:1,text:joinLineItems(s.items),font:style.font,fontSize:style.fontSize,bold:style.bold,italic:style.italic,align:'left'})}));const signature=group.every(g=>g.texts.some(t=>/甲方|乙方|盖章|签字|签订|日期|授权代表|联系人/.test(t))),lefts=Array.from({length:cols},(_,c)=>median(group.map(g=>g.segs[c].x))),rights=Array.from({length:cols},(_,c)=>median(group.map(g=>g.segs[c].x+g.segs[c].w))),colWidths=lefts.map((x,c)=>Math.max(40,rights[c]-x)),x=Math.min(...lefts),right=Math.max(...group.map(g=>g.segs[g.segs.length-1].x+g.segs[g.segs.length-1].w)),rowHeights=group.map((g,i)=>i<group.length-1?Math.max(12,group[i+1].line.y-g.line.y):Math.max(12,g.line.height*1.4));tables.push(makeTable(group.length,cols,cells,{x,y:first.line.y,width:right-x,colWidths,rowHeights,widths:colWidths.map(w=>w/colWidths.reduce((a,b)=>a+b,0)),height:group[group.length-1].line.y+group[group.length-1].line.height-first.line.y,border:false,style:signature?'signature':'body'}));group=[]};
+  const flush=()=>{if(!group.length)return;const first=group[0],cols=first.segs.length,cells=[];group.forEach((g,r)=>g.segs.forEach((s,c)=>{const style=dominantTextStyle(s.items);cells.push({r,c,rowSpan:1,colSpan:1,text:joinLineItems(s.items),font:style.font,fontSize:style.fontSize,bold:style.bold,italic:style.italic,align:'left',styledLines:groupTextLines(s.items),sourceText:joinLineItems(s.items)})}));const signature=group.every(g=>g.texts.some(t=>/甲方|乙方|盖章|签字|签订|日期|授权代表|联系人/.test(t))),lefts=Array.from({length:cols},(_,c)=>median(group.map(g=>g.segs[c].x))),rights=Array.from({length:cols},(_,c)=>median(group.map(g=>g.segs[c].x+g.segs[c].w))),colWidths=lefts.map((x,c)=>Math.max(40,rights[c]-x)),x=Math.min(...lefts),right=Math.max(...group.map(g=>g.segs[g.segs.length-1].x+g.segs[g.segs.length-1].w)),rowHeights=group.map((g,i)=>i<group.length-1?Math.max(12,group[i+1].line.y-g.line.y):Math.max(12,g.line.height*1.4));tables.push(makeTable(group.length,cols,cells,{x,y:first.line.y,width:right-x,colWidths,rowHeights,widths:colWidths.map(w=>w/colWidths.reduce((a,b)=>a+b,0)),height:group[group.length-1].line.y+group[group.length-1].line.height-first.line.y,border:false,style:signature?'signature':'body'}));group=[]};
   for(const l of lines){const segs=segmentsFor(l),texts=segs.map(s=>joinLineItems(s.items)),signature=segs.length>=2&&texts.every(t=>t.length<=45)&&texts.some(t=>/甲方|乙方|盖章|签字|签订|日期|授权代表|联系人/.test(t)),wide=segs.length>=2&&texts.every(t=>t.length>=6)&&segs.slice(1).some((s,i)=>s.x-(segs[i].x+segs[i].w)>geo.width*.12);if(signature||wide){const row={line:l,segs,texts};if(group.length&&!compatible(group[group.length-1],row))flush();group.push(row)}else{flush();kept.push(l)}}flush();return{lines:kept,tables};
 }
 async function reconstructNativePage(pageNo,mode){
   const geo=await extractPageGeometry(pageNo),ruled=findRuledTables(geo),tables=ruled.map(g=>buildRuledTable(geo,g));let remaining=textOutsideTables(geo,tables),lines=groupTextLines(remaining);
-  if(mode!=='contract'){const unruled=detectUnruledTables(lines,mode,geo.width);for(const t of unruled){const ids=new Set();for(const l of lines)for(const it of l.items)if(it.cx>=t.x&&it.cx<=t.x+t.width&&it.cy>=t.y&&it.cy<=t.y+t.height)ids.add(it);for(let i=lines.length-1;i>=0;i--)lines[i].items=lines[i].items.filter(it=>!ids.has(it));tables.push(t)}}
+  if(mode!=='contract'){const unruled=detectUnruledTables(lines,mode,geo.width);for(const t of unruled){const ids=new Set();for(const l of lines)for(const it of l.items)if(it.cx>=t.x&&it.cx<=t.x+t.width&&it.cy>=t.y&&it.cy<=t.y+t.height)ids.add(it);for(let i=lines.length-1;i>=0;i--)lines[i].items=lines[i].items.filter(it=>!ids.has(it));remaining=remaining.filter(it=>!ids.has(it));tables.push(t)}}
   if(mode==='contract'){const sig=extractSideBySideTables(lines,geo);lines=sig.lines;tables.push(...sig.tables)}tables.sort((a,b)=>a.y-b.y||a.x-b.x);
-  const paragraphs=linesToParagraphs(lines,geo,mode),blocks=[...tables,...paragraphs].sort((a,b)=>(a.y||0)-(b.y||0)||(a.x||0)-(b.x||0));
-  const seenImages=new Set();for(const im of geo.images){const area=im.w*im.h;if(area<400||area>geo.width*geo.height*.6)continue;if(tables.some(t=>im.x+im.w/2>t.x&&im.x+im.w/2<t.x+t.width&&im.y+im.h/2>t.y&&im.y+im.h/2<t.y+t.height))continue;if(area>=geo.width*geo.height*.03&&geo.items.some(it=>it.cx>im.x&&it.cx<im.x+im.w&&it.cy>im.y&&it.cy<im.y+im.h))continue;const key=[im.x,im.y,im.w,im.h].map(v=>Math.round(v/2)).join(',');if(seenImages.has(key))continue;seenImages.add(key);try{const dataUrl=await cropImage(pageNo,[im.x/geo.width,im.y/geo.height,im.w/geo.width,im.h/geo.height]),kind=await classifyImageKind(dataUrl,im.w,im.h);blocks.push({id:uid(),type:'image',kind,sealText:'',dataUrl,x:im.x,y:im.y,width:im.w,height:im.h,widthCm:im.w/PT_PER_CM,heightCm:im.h/PT_PER_CM})}catch(e){}}
+  const pageArea=geo.width*geo.height,seenImages=new Set(),sealItems=new Set(),imageBlocks=[];let background=null;
+  const bg=geo.images.find(im=>im.w*im.h>pageArea*.8);if(bg){try{const dataUrl=await imageObjectToDataUrl(pageNo,bg.objId,2400);if(dataUrl)background={dataUrl,x:bg.x,y:bg.y,width:bg.w,height:bg.h}}catch(e){}}
+  if(background){const grid=await analyzeBackgroundGrid(background.dataUrl);if(grid.hasGrid)for(const t of tables)if(t._unruled){t.border=false;if(grid.ys.length===t.rows+1){const ys=grid.ys.map(v=>v*geo.height);t.y=ys[0];t.rowHeights=ys.slice(1).map((y,i)=>Math.max(1,y-ys[i]));t.height=t.rowHeights.reduce((a,b)=>a+b,0)}}}
+  for(const im of geo.images){if(im===bg)continue;const area=im.w*im.h;if(area<400)continue;if(tables.some(t=>im.x+im.w/2>t.x&&im.x+im.w/2<t.x+t.width&&im.y+im.h/2>t.y&&im.y+im.h/2<t.y+t.height))continue;if(area>=pageArea*.08&&geo.items.some(it=>it.cx>im.x&&it.cx<im.x+im.w&&it.cy>im.y&&it.cy<im.y+im.h))continue;const key=[im.x,im.y,im.w,im.h].map(v=>Math.round(v/2)).join(',');if(seenImages.has(key))continue;seenImages.add(key);try{let dataUrl=await imageDataUrlFor(pageNo,im,geo.width,geo.height,im.w<260?1800:1400),kind=await classifyImageKind(dataUrl,im.w,im.h),sealText='';if(kind==='seal'){dataUrl=await extractRedPixels(dataUrl);const its=geo.items.filter(it=>it.cx>=im.x-10&&it.cx<=im.x+im.w+10&&it.cy>=im.y-10&&it.cy<=im.y+im.h+10),sealLines=groupTextLines(its).filter(l=>!/发证时间/.test(joinLineItems(l.items)));sealText=sealLines.map(l=>joinLineItems(l.items)).join(' ');sealLines.forEach(l=>l.items.forEach(it=>sealItems.add(it)))}imageBlocks.push({id:uid(),type:'image',kind,sealText,dataUrl,x:im.x,y:im.y,width:im.w,height:im.h,widthCm:im.w/PT_PER_CM,heightCm:im.h/PT_PER_CM})}catch(e){}}
+  if(sealItems.size){remaining=remaining.filter(it=>!sealItems.has(it));lines=groupTextLines(remaining)}
+  const paragraphs=linesToParagraphs(lines,geo,mode),blocks=[...tables,...paragraphs,...imageBlocks].sort((a,b)=>(a.y||0)-(b.y||0)||(a.x||0)-(b.x||0));
   blocks.sort((a,b)=>(a.y||0)-(b.y||0)||(a.x||0)-(b.x||0));
-  const coverage=geo.images.reduce((s,i)=>s+Math.max(0,i.w*i.h),0)/(geo.width*geo.height),chars=geo.items.reduce((s,i)=>s+i.text.replace(/\s/g,'').length,0),pageNumber=geo.items.some(it=>it.y>geo.height-70&&/^(?:第\s*)?\d{1,3}(?:\s*页)?(?:[\/／共]\s*\d{1,3})?$/.test(it.text.replace(/\s/g,'')));
-  const pageData={page:pageNo+1,width:geo.width,height:geo.height,route:(coverage>.72||chars<12&&!tables.length)?'visual':'native',chars,tables:tables.length,blocks,coverage,nativeScale:await nativeScale(pageNo),pageNumber};
+  const coverage=geo.images.reduce((s,i)=>s+Math.max(0,i.w*i.h),0)/pageArea,chars=geo.items.reduce((s,i)=>s+i.text.replace(/\s/g,'').length,0),sizes=geo.items.map(i=>i.fontSize).filter(x=>x>0),digitalText=chars>=80&&geo.items.length>=12&&median(sizes)>=6&&median(sizes)<=72,fullPageImage=coverage>.72,pageNumber=geo.items.some(it=>it.y>geo.height-70&&/^(?:第\s*)?\d{1,3}(?:\s*页)?(?:[\/／共]\s*\d{1,3})?$/.test(it.text.replace(/\s/g,'')));
+  const pageData={page:pageNo+1,width:geo.width,height:geo.height,route:(fullPageImage&&!digitalText)||(chars<12&&!tables.length)?'visual':'native',chars,tables:tables.length,blocks,background,coverage,nativeScale:await nativeScale(pageNo),pageNumber};
   applyBlockSpacing(pageData);return pageData;
 }
 function stripFence(s){return String(s||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')}
@@ -439,7 +459,7 @@ async function recognizeVisionPage(pageNo,mode){
     logLine('第 '+(pageNo+1)+' 页 JSON 结构不合格：'+e.message+'，重新识别…');const retry=await callVisionApi({page:pageNo,dataUrl},mode,'上次返回的 JSON 结构不合格：'+e.message+'。请严格按系统规则重新返回完整 JSON。上次内容：\n'+result.text.slice(0,16000));return normalizeVisionPage(parseJsonLoose(retry.text),pageNo,vp.width,vp.height,mode);
   }
 }
-async function materializeVisionImages(pageData){for(const b of pageData.blocks)if(b.type==='image'&&!b.dataUrl){try{b.dataUrl=await cropImage(pageData.page-1,b.bbox,b.kind==='seal'?1800:1400);b.widthCm=b.bbox[2]*pageData.width/PT_PER_CM;b.heightCm=b.bbox[3]*pageData.height/PT_PER_CM;if(!Number.isFinite(b.width))b.width=b.bbox[2]*pageData.width;if(!Number.isFinite(b.height))b.height=b.bbox[3]*pageData.height;if(!Number.isFinite(b.x))b.x=b.bbox[0]*pageData.width;if(!Number.isFinite(b.y))b.y=b.bbox[1]*pageData.height}catch(e){logLine('第 '+pageData.page+' 页图片裁剪失败：'+e.message)}}}
+async function materializeVisionImages(pageData){for(const b of pageData.blocks)if(b.type==='image'&&!b.dataUrl){try{b.dataUrl=await cropImage(pageData.page-1,b.bbox,b.kind==='seal'?1800:1400);if(b.kind==='seal')b.dataUrl=await extractRedPixels(b.dataUrl);b.widthCm=b.bbox[2]*pageData.width/PT_PER_CM;b.heightCm=b.bbox[3]*pageData.height/PT_PER_CM;if(!Number.isFinite(b.width))b.width=b.bbox[2]*pageData.width;if(!Number.isFinite(b.height))b.height=b.bbox[3]*pageData.height;if(!Number.isFinite(b.x))b.x=b.bbox[0]*pageData.width;if(!Number.isFinite(b.y))b.y=b.bbox[1]*pageData.height}catch(e){logLine('第 '+pageData.page+' 页图片裁剪失败：'+e.message)}}}
 
 $('startBtn').onclick=async()=>{
   if(!pdfDoc||busy)return;busy=true;saveConfig(false);const btn=$('startBtn');btn.disabled=true;btn.textContent='转换中…';$('progress').classList.add('show');$('result').classList.remove('show');$('log').textContent='';const selectedMode=$('docMode').value,force=$('forceVision').checked,pages=[];let activeMode=selectedMode;
@@ -467,7 +487,7 @@ function renderEditor(){
     const meta=b.type==='table'?b.rows+' 行 × '+b.cols+' 列 · '+Math.round(b.width||0)+'×'+Math.round(b.height||0)+' pt · '+(b.header?'重复表头':'')+(b.border?'':' · 无框'):b.type==='image'?({seal:'印章',signature:'签名',logo:'标志',illustration:'插图'}[b.kind]||'图片')+' · '+Math.round(b.width||0)+'×'+Math.round(b.height||0)+' pt'+(b.sealText?' · '+b.sealText:''):(b.font||'宋体')+' '+Math.round((b.fontSize||10.5)*2)/2+' pt · 段前 '+Math.round(b.spaceBefore||0)+' pt · 行距 '+Math.round(b.lineHeight||0)+' pt';
     const head='<div class="block-head"><strong>'+(b.type==='table'?'表格':b.type==='image'?'图片':b.style==='title'?'标题':b.style==='heading'?'小标题':b.style==='clause'?'条款':'段落')+' '+(bi+1)+'</strong><span class="spacer"></span>'+meta+'</div>';
     if(b.type==='paragraph'||b.type==='title'||b.type==='heading')return'<div class="block" data-bi="'+bi+'">'+head+'<div class="inline-fields"><select data-action="style"><option value="body"'+(b.style==='body'?' selected':'')+'>正文</option><option value="title"'+(b.style==='title'?' selected':'')+'>标题</option><option value="heading"'+(b.style==='heading'?' selected':'')+'>小标题</option><option value="clause"'+(b.style==='clause'?' selected':'')+'>条款</option><option value="signature"'+(b.style==='signature'?' selected':'')+'>签署区</option></select><select data-action="align"><option value="left"'+(b.align==='left'?' selected':'')+'>左对齐</option><option value="center"'+(b.align==='center'?' selected':'')+'>居中</option><option value="right"'+(b.align==='right'?' selected':'')+'>右对齐</option><option value="justify"'+(b.align==='justify'?' selected':'')+'>两端对齐</option></select></div><textarea data-action="text" rows="'+clamp(Math.max(2,Math.ceil(b.text.length/55)),2,10)+'">'+esc(b.text)+'</textarea></div>';
-    if(b.type==='image')return'<div class="block" data-bi="'+bi+'">'+head+'<div class="image-box"><img src="'+b.dataUrl+'" alt="图片"><span class="hint">印章按原坐标浮动置于页面底层，正文保持在印章上方；签名和插图按原位置插入。</span></div>'+(b.kind==='seal'?'<label>印章识别文字（可校对）</label><input data-action="sealText" value="'+esc(b.sealText||'')+'" placeholder="印章内文字"></div>':'');
+    if(b.type==='image')return'<div class="block" data-bi="'+bi+'">'+head+'<div class="image-box"><img src="'+b.dataUrl+'" alt="图片"><span class="hint">印章只保留红色像素、透明底，按原坐标浮动放回，不遮挡正文；签名和插图按原位置插入。</span></div>'+(b.kind==='seal'?'<label>印章识别文字（可校对）</label><input data-action="sealText" value="'+esc(b.sealText||'')+'" placeholder="印章内文字"></div>':'');
     const ratios=tableWidthRatios(b);let html='<div class="block" data-bi="'+bi+'">'+head+'<div class="table-wrap"><table class="grid" data-table="'+b.id+'"><colgroup>'+ratios.map(w=>'<col style="width:'+(w*100).toFixed(3)+'%">').join('')+'</colgroup><tbody>';
     for(let r=0;r<b.rows;r++){html+='<tr>';for(let c=0;c<b.cols;c++){const cell=tableCellAt(b,r,c);if(!cell||cell.r!==r||cell.c!==c)continue;html+='<td rowspan="'+cell.rowSpan+'" colspan="'+cell.colSpan+'" data-r="'+r+'" data-c="'+c+'"><textarea data-r="'+r+'" data-c="'+c+'" rows="'+clamp(Math.max(1,cell.text.split('\n').length),1,6)+'">'+esc(cell.text)+'</textarea></td>'}html+='</tr>'}html+='</tbody></table></div><div class="table-tools"><button class="btn" data-action="add-row">加行</button><button class="btn" data-action="del-row">删行</button><button class="btn" data-action="add-col">加列</button><button class="btn" data-action="del-col">删列</button><button class="btn" data-action="merge">合并选中</button><button class="btn" data-action="split">拆分选中</button><button class="btn" data-action="header">'+(b.header?'取消表头':'设为首行表头')+'</button><button class="btn" data-action="border">'+(b.border?'改为无框':'恢复框线')+'</button></div><div class="hint">先点击一个单元格，再 Shift+点击另一个单元格，可合并矩形区域。</div></div>';
     return html;
@@ -498,9 +518,9 @@ function mergeSelected(t){
 }
 function splitSelected(t){if(!selection.cells.size)return alert('请先选择要拆分的单元格');let n=0;for(const c of t.cells)if(selection.cells.has(c.r+','+c.c)&&(c.rowSpan>1||c.colSpan>1)){c.rowSpan=1;c.colSpan=1;n++}normalizeTable(t);if(!n)alert('选中的单元格没有合并')}
 
-function textRuns(text,opts){const D=window.docx,runs=[];for(const part of String(text||'').split('\n')){if(runs.length)runs.push(new D.TextRun({break:1}));runs.push(new D.TextRun(Object.assign({text:part,font:opts.font||'宋体',size:opts.size||21,bold:!!opts.bold,color:opts.color},opts.run||{})))}return runs.length?runs:[new D.TextRun({text:''})]}
+function textRuns(text,opts){const D=window.docx,runs=[];let parts=String(text||'').split('\n').filter(p=>p.trim());if(!parts.length)parts=[''];for(const part of parts){if(runs.length)runs.push(new D.TextRun({break:1}));runs.push(new D.TextRun(Object.assign({text:part,font:opts.font||'宋体',size:opts.size||21,bold:!!opts.bold,color:opts.color},opts.run||{})))}return runs.length?runs:[new D.TextRun({text:''})]}
 function paragraphRuns(b,fallback){
-  const D=window.docx,lines=Array.isArray(b.lines)?b.lines:null,joined=lines?lines.map(l=>joinLineItems(l.items)).join(' ').replace(/\s+/g,' ').trim():'';
+  const D=window.docx,raw=Array.isArray(b.lines)?b.lines:null,lines=raw?raw.filter(l=>Array.isArray(l.items)&&l.items.length&&joinLineItems(l.items).trim()):null,joined=lines?lines.map(l=>joinLineItems(l.items)).join(' ').replace(/\s+/g,' ').trim():'';
   if(!lines||!joined||joined!==String(b.text||'').trim())return textRuns(b.text,fallback);
   const runs=[];lines.forEach((line,li)=>{
     if(li)runs.push(new D.TextRun({break:1}));const items=line.items.slice().sort((a,b)=>a.x-b.x),tokens=[];let prevStyle=null;
@@ -509,37 +529,91 @@ function paragraphRuns(b,fallback){
     for(const token of merged)runs.push(new D.TextRun({text:token.text,font:token.style.font,size:token.style.size,bold:token.style.bold,italic:token.style.italic}));
   });return runs.length?runs:textRuns(b.text,fallback);
 }
-function paragraphBlock(b,mode){
+function paragraphBlock(b,mode,ps,scale=1){
   const D=window.docx,isTitle=b.style==='title',isHeading=b.style==='heading',fontSize=Number(b.fontSize)||(isTitle?18:isHeading?14:mode==='contract'?11:10.5),font=b.font||(isTitle||isHeading?'黑体':'宋体');
   const align={left:D.AlignmentType.LEFT,center:D.AlignmentType.CENTER,right:D.AlignmentType.RIGHT,justify:D.AlignmentType.JUSTIFIED}[b.align]||(mode==='contract'?D.AlignmentType.JUSTIFIED:D.AlignmentType.LEFT);
-  const indent={};if(b.align==='center'){const shift=Number(b.centerShift)||0;if(shift>0)indent.left=ptToTwips(shift*2);else if(shift<0)indent.right=ptToTwips(-shift*2)}else if(b.align==='right'){if(Number(b.indentRight)>0)indent.right=ptToTwips(b.indentRight)}else{if(Number(b.indentLeft)>0)indent.left=ptToTwips(b.indentLeft);if(b.align==='justify'&&Number(b.indentRight)>0)indent.right=ptToTwips(b.indentRight)}if(!isTitle&&!isHeading&&Number(b.firstLineIndent)>0)indent.firstLine=ptToTwips(b.firstLineIndent);else if(!isTitle&&!isHeading&&!Number.isFinite(Number(b.firstLineIndent))&&Number(b.indent)>0)indent.firstLine=ptToTwips(b.indent*fontSize);
-  const run={font,size:fontSizeHalfPoints(fontSize),bold:!!b.bold,italic:!!b.italic};
-  return new D.Paragraph({alignment:align,spacing:{before:ptToTwips(b.spaceBefore||0),after:ptToTwips(b.spaceAfter||0),line:ptToTwips(b.lineHeight||fontSize),lineRule:D.LineRuleType.EXACTLY},indent:Object.keys(indent).length?indent:undefined,keepNext:!!(b.keepNext||isTitle||isHeading),keepLines:true,children:paragraphRuns(b,run)});
+  const indent={};if(ps&&Number.isFinite(b.x)){const contentLeft=ps.leftPt,contentRight=ps.widthPt-ps.rightPt,contentCenter=(contentLeft+contentRight)/2,desiredCenter=(Number(b.x)||0)+(Number(b.width)||0)/2;if(b.align==='center'){const shift=desiredCenter-contentCenter;if(shift>0)indent.left=ptToTwips(shift*2);else if(shift<0)indent.right=ptToTwips(-shift*2)}else if(b.align==='right'){const right=contentRight-((Number(b.x)||0)+(Number(b.width)||0));if(right>0)indent.right=ptToTwips(right)}else{const left=(Number(b.x)||0)-contentLeft;if(left>0)indent.left=ptToTwips(left);if(b.align==='justify'){const right=contentRight-((Number(b.x)||0)+(Number(b.width)||0));if(right>0)indent.right=ptToTwips(right)}}}else if(b.align==='center'){const shift=Number(b.centerShift)||0;if(shift>0)indent.left=ptToTwips(shift*2);else if(shift<0)indent.right=ptToTwips(-shift*2)}else if(b.align==='right'){if(Number(b.indentRight)>0)indent.right=ptToTwips(b.indentRight)}else{if(Number(b.indentLeft)>0)indent.left=ptToTwips(b.indentLeft);if(b.align==='justify'&&Number(b.indentRight)>0)indent.right=ptToTwips(b.indentRight)}if(!isTitle&&!isHeading&&Number(b.firstLineIndent)>0)indent.firstLine=ptToTwips(b.firstLineIndent);else if(!isTitle&&!isHeading&&!Number.isFinite(Number(b.firstLineIndent))&&Number(b.indent)>0)indent.firstLine=ptToTwips(b.indent*fontSize);
+  const run={font,size:fontSizeHalfPoints(fontSize),bold:!!b.bold,italic:!!b.italic},linePt=Math.max(fontSize*.95,(Number(b.lineHeight)||fontSize)*scale);
+  return new D.Paragraph({alignment:align,spacing:{before:ptToTwips((b.spaceBefore||0)*scale),after:ptToTwips((b.spaceAfter||0)*scale),line:ptToTwips(linePt),lineRule:D.LineRuleType.EXACT},indent:Object.keys(indent).length?indent:undefined,keepNext:!!(b.keepNext||isTitle||isHeading),keepLines:true,children:paragraphRuns(b,run)});
 }
-function tableBlock(t,ps){
-  const D=window.docx,ratios=tableWidthRatios(t),contentWidthPt=ps.widthPt-ps.leftPt-ps.rightPt,tableWidthPt=Number(t.width)||(Array.isArray(t.colWidths)?t.colWidths.reduce((a,b)=>a+b,0):contentWidthPt),tableWidthTwips=Math.max(200,ptToTwips(tableWidthPt));
+function splitTallTableRows(t){
+  if(!Array.isArray(t.rowHeights)||!Array.isArray(t.cells))return t;const rows=[];let offset=0;
+  for(let r=0;r<t.rows;r++){
+    const rowCells=t.cells.filter(c=>c.r===r),rowHeight=Number(t.rowHeights[r])||0,lineSets=rowCells.map(c=>Array.isArray(c.styledLines)&&c.styledLines.length?c.styledLines:String(c.text||'').split('\n').map(text=>({items:[],text}))),maxLines=Math.max(1,...lineSets.map(a=>a.length)),chunks=rowHeight>120&&maxLines>1?Math.max(2,Math.ceil(rowHeight/90)):1;
+    for(let k=0;k<chunks;k++){
+      const newCells=rowCells.map((c,ci)=>{const hasStyled=Array.isArray(c.styledLines)&&c.styledLines.length,lines=lineSets[ci],start=Math.floor(k*lines.length/chunks),end=Math.floor((k+1)*lines.length/chunks),part=lines.slice(start,end),text=part.map(l=>Array.isArray(l.items)&&l.items.length?joinLineItems(l.items):l.text||'').join('\n'),next=Object.assign({},c,{r:r+offset+k,rowSpan:1,text,hideBottomBorder:k<chunks-1});if(hasStyled){next.styledLines=part;next.sourceText=text}else{delete next.styledLines;delete next.sourceText}return next});
+      rows.push({r:r+offset+k,height:rowHeight/chunks,cells:newCells});
+    }
+    offset+=chunks-1;
+  }
+  t.rows=rows.length;t.rowHeights=rows.map(r=>r.height);t.cells=rows.flatMap(r=>r.cells).sort((a,b)=>a.r-b.r||a.c-b.c);return t;
+}
+function tableCellParagraphs(c,t,r,fontSize,D,scale=1){
+  const fallback={font:c.font||t.font||'宋体',size:fontSizeHalfPoints(fontSize),bold:!!c.bold,italic:!!c.italic},rawStyled=Array.isArray(c.styledLines)&&c.styledLines.length&&c.text===c.sourceText?c.styledLines.filter(l=>Array.isArray(l.items)&&l.items.length&&joinLineItems(l.items).trim()):null,styled=rawStyled&&rawStyled.length?rawStyled:null,rawLines=styled||String(c.text||'').split('\n').filter(s=>s.trim()).map(text=>({text})),lines=rawLines.length?rawLines:[{text:''}];
+  const rowH=(Number(t.rowHeights&&t.rowHeights[r])||0)*scale,m=c.margins||{top:3,bottom:3},innerH=Math.max(fontSize,rowH-(Number(m.top)||0)*scale-(Number(m.bottom)||0)*scale),maxLine=rowH>0?Math.max(fontSize*.95,innerH/Math.max(1,lines.length)):Infinity;
+  const lineFontSize=styled?Math.max(...lines.flatMap(l=>(l.items||[]).map(i=>i.fontSize||fontSize))):fontSize,wanted=(Number(c.lineHeight)||lineFontSize*1.2)*scale,linePt=Math.max(Math.min(wanted,maxLine),Math.max(1,lineFontSize*.95)),children=[];
+  lines.forEach((line,li)=>{if(li)children.push(new D.TextRun({break:1}));const runs=styled?paragraphRuns({lines:[line],text:joinLineItems(line.items)},fallback):textRuns(line.text,fallback);children.push(...runs)});
+  return [new D.Paragraph({alignment:{left:D.AlignmentType.LEFT,center:D.AlignmentType.CENTER,right:D.AlignmentType.RIGHT}[c.align]||D.AlignmentType.LEFT,spacing:{before:0,after:0,line:ptToTwips(linePt),lineRule:D.LineRuleType.EXACT},children:children.length?children:[new D.TextRun({text:''})]})];
+}
+function tableBlock(t,ps,scale=1){
+  splitTallTableRows(t);const D=window.docx,ratios=tableWidthRatios(t),contentWidthPt=ps.widthPt-ps.leftPt-ps.rightPt,tableWidthPt=Number(t.width)||(Array.isArray(t.colWidths)?t.colWidths.reduce((a,b)=>a+b,0):contentWidthPt),tableWidthTwips=Math.max(200,ptToTwips(tableWidthPt));
   const colW=ratios.map(w=>Math.max(80,Math.round(tableWidthTwips*w)));colW[colW.length-1]=Math.max(80,tableWidthTwips-colW.slice(0,-1).reduce((a,b)=>a+b,0));
   const rows=[];
   for(let r=0;r<t.rows;r++){
-    const cells=[];
+    const cells=[],rowCells=t.cells.filter(q=>q.r===r);
     for(const c of t.cells.filter(q=>q.r===r)){
       const width=colW.slice(c.c,c.c+c.colSpan).reduce((a,b)=>a+b,0),fontSize=Number(c.fontSize)||Number(t.fontSize)||9,margins=c.margins||{top:3,bottom:3,left:4,right:4},vertical={top:D.VerticalAlign.TOP,center:D.VerticalAlign.CENTER,bottom:D.VerticalAlign.BOTTOM}[c.verticalAlign]||D.VerticalAlign.CENTER;
-      cells.push(new D.TableCell({width:{size:width,type:D.WidthType.DXA},columnSpan:c.colSpan,rowSpan:c.rowSpan,verticalAlign:vertical,margins:{top:ptToTwips(margins.top),bottom:ptToTwips(margins.bottom),left:ptToTwips(margins.left),right:ptToTwips(margins.right)},children:c.text.split('\n').map(line=>new D.Paragraph({alignment:{left:D.AlignmentType.LEFT,center:D.AlignmentType.CENTER,right:D.AlignmentType.RIGHT}[c.align]||D.AlignmentType.LEFT,spacing:{before:0,after:0,line:ptToTwips(c.lineHeight||fontSize*1.2),lineRule:D.LineRuleType.EXACTLY},children:textRuns(line,{font:c.font||t.font||'宋体',size:fontSizeHalfPoints(fontSize),bold:!!c.bold,italic:!!c.italic})}))}));
+      cells.push(new D.TableCell({width:{size:width,type:D.WidthType.DXA},columnSpan:c.colSpan,rowSpan:c.rowSpan,verticalAlign:vertical,borders:c.hideBottomBorder?{bottom:{style:'nil',size:0,color:'FFFFFF'}}:undefined,margins:{top:ptToTwips((margins.top||0)*scale),bottom:ptToTwips((margins.bottom||0)*scale),left:ptToTwips((margins.left||0)*scale),right:ptToTwips((margins.right||0)*scale)},children:tableCellParagraphs(c,t,r,fontSize,D,scale)}));
     }
-    const rowHeight=Array.isArray(t.rowHeights)?Number(t.rowHeights[r]):0;
-    rows.push(new D.TableRow({tableHeader:!!t.header&&r===0,cantSplit:true,height:rowHeight>0?{value:ptToTwips(rowHeight),rule:D.HeightRule.EXACT}:undefined,children:cells}));
+    const rowHeight=(Array.isArray(t.rowHeights)?Number(t.rowHeights[r]):0)*scale,tall=rowHeight>120||rowCells.some(c=>String(c.text||'').length>180);
+    rows.push(new D.TableRow({tableHeader:t.header&&r===0?true:undefined,cantSplit:true,height:rowHeight>0?{value:ptToTwips(rowHeight),rule:D.HeightRule.EXACT}:undefined,children:cells}));
   }
   const borders=t.border===false?Object.fromEntries(['top','left','bottom','right','insideHorizontal','insideVertical'].map(k=>[k,{style:'nil',size:0,color:'FFFFFF'}])):undefined;
   return new D.Table({width:{size:tableWidthTwips,type:D.WidthType.DXA},indent:{size:ptToTwips(Math.max(0,(Number(t.x)||0)-ps.leftPt)),type:D.WidthType.DXA},columnWidths:colW,layout:D.TableLayoutType.FIXED,borders,rows});
 }
+function backgroundImageRun(bg,ps){
+  const D=window.docx,width=Math.max(1,Math.round(ps.widthPt*96/72)),height=Math.max(1,Math.round(ps.heightPt*96/72));
+  return new D.ImageRun({data:dataUrlToBytes(bg.dataUrl),transformation:{width,height},type:'png',altText:{title:'页面背景',description:'原 PDF 页面背景与边框',name:'页面背景'},floating:{horizontalPosition:{relative:D.HorizontalPositionRelativeFrom?.PAGE||'page',offset:0},verticalPosition:{relative:D.VerticalPositionRelativeFrom?.PAGE||'page',offset:0},wrap:{type:D.TextWrappingType?.NONE||'none'},behindDocument:true,allowOverlap:true,lockAnchor:true,zIndex:0}});
+}
+function backgroundBlock(bg,ps){
+  const D=window.docx;return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACT},children:[backgroundImageRun(bg,ps)]});
+}
+function imageSize(b,ps){const widthPt=Number(b.width)||(Array.isArray(b.bbox)?b.bbox[2]*ps.widthPt:0),heightPt=Number(b.height)||(Array.isArray(b.bbox)?b.bbox[3]*ps.heightPt:0);return{width:Math.max(1,Math.round(widthPt*96/72)),height:Math.max(1,Math.round(heightPt*96/72))}}
+function imageMeta(b){const type=String(b.dataUrl||'').startsWith('data:image/jpeg')?'jpg':'png',label={seal:'印章',signature:'签名',logo:'标志',illustration:'插图'}[b.kind]||'图片';return{type,altText:{title:label,description:b.sealText?label+'：'+b.sealText:label,name:label}}}
+function floatingImageRun(b,ps){
+  const D=window.docx,{type,altText}=imageMeta(b),size=imageSize(b,ps);
+  return new D.ImageRun({data:dataUrlToBytes(b.dataUrl),transformation:size,type,altText,floating:{horizontalPosition:{relative:D.HorizontalPositionRelativeFrom?.PAGE||'page',offset:Math.max(0,Math.round((Number(b.x)||0)*12700))},verticalPosition:{relative:D.VerticalPositionRelativeFrom?.PAGE||'page',offset:Math.max(0,Math.round((Number(b.y)||0)*12700))},wrap:{type:D.TextWrappingType?.NONE||'none'},behindDocument:false,allowOverlap:true,lockAnchor:true,zIndex:1}});
+}
+function inlineImageRun(b,ps){const {type,altText}=imageMeta(b);return new window.docx.ImageRun({data:dataUrlToBytes(b.dataUrl),transformation:imageSize(b,ps),type,altText})}
 function imageBlock(b,ps){
-  const D=window.docx,widthPt=Number(b.width)||(Array.isArray(b.bbox)?b.bbox[2]*ps.widthPt:0),heightPt=Number(b.height)||(Array.isArray(b.bbox)?b.bbox[3]*ps.heightPt:0),type=String(b.dataUrl||'').startsWith('data:image/jpeg')?'jpg':'png',label={seal:'印章',signature:'签名',logo:'标志',illustration:'插图'}[b.kind]||'图片',altText={title:label,description:b.sealText?label+'：'+b.sealText:label,name:label};
-  const image=new D.ImageRun({data:dataUrlToBytes(b.dataUrl),transformation:{width:Math.max(1,Math.round(widthPt*96/72)),height:Math.max(1,Math.round(heightPt*96/72))},type,altText});
-  if(b.kind==='seal')return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACTLY},children:[new D.ImageRun({data:dataUrlToBytes(b.dataUrl),transformation:{width:Math.max(1,Math.round(widthPt*96/72)),height:Math.max(1,Math.round(heightPt*96/72))},type,altText,floating:{horizontalPosition:{relative:D.HorizontalPositionRelativeFrom?.PAGE||'page',offset:Math.max(0,Math.round((Number(b.x)||0)*12700))},verticalPosition:{relative:D.VerticalPositionRelativeFrom?.PAGE||'page',offset:Math.max(0,Math.round((Number(b.y)||0)*12700))},wrap:{type:D.TextWrappingType?.NONE||'none'},behindDocument:true,allowOverlap:true,lockAnchor:true,zIndex:0}})]});
-  return new D.Paragraph({alignment:Number.isFinite(b.x)?D.AlignmentType.LEFT:D.AlignmentType.CENTER,indent:Number.isFinite(b.x)?{left:ptToTwips(Math.max(0,b.x-ps.leftPt))}:undefined,spacing:{before:ptToTwips(b.spaceBefore||0),after:ptToTwips(b.spaceAfter||0)},children:[image]});
+  const D=window.docx;
+  if(Number.isFinite(b.x)&&Number.isFinite(b.y))return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACT},children:[floatingImageRun(b,ps)]});
+  return new D.Paragraph({alignment:D.AlignmentType.CENTER,spacing:{before:ptToTwips(b.spaceBefore||0),after:ptToTwips(b.spaceAfter||0)},children:[inlineImageRun(b,ps)]});
+}
+function floatingImageRuns(pd,ps){
+  const runs=[];
+  if(pd.background&&pd.background.dataUrl){try{runs.push(backgroundImageRun(pd.background,ps))}catch(e){}}
+  for(const b of pd.blocks||[])if(b.type==='image'&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y)){try{runs.push(floatingImageRun(b,ps))}catch(e){}}
+  return runs;
+}
+function floatingImageBlocks(pd,ps){
+  const blocks=[];
+  if(pd.background&&pd.background.dataUrl){try{blocks.push(backgroundBlock(pd.background,ps))}catch(e){}}
+  for(const b of pd.blocks||[])if(b.type==='image'&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y)){try{blocks.push(imageBlock(b,ps))}catch(e){}}
+  return blocks;
+}
+function pageFitScale(pd,ps){
+  const avail=Math.max(60,ps.heightPt-ps.topPt-ps.bottomPt);let need=1;
+  for(const b of pd.blocks||[]){
+    need+=Math.max(0,Number(b.spaceBefore)||0);
+    if(b.type==='table'){const rh=Array.isArray(b.rowHeights)?b.rowHeights.reduce((s,v)=>s+(Number(v)||0),0):0;need+=rh>0?rh:(Number(b.height)||0)}
+    else if(b.type==='image')need+=Number.isFinite(b.x)?1:(Number(b.height)||0);
+    else need+=Number(b.lineHeight)||Number(b.height)||(Number(b.fontSize)||10.5)*1.2;
+  }
+  const target=avail*.70;return need>target?clamp(target/need,.5,1):1;
 }
 function measurePageSetup(){return pageSetupFor(docData&&docData.pages[0])}
-function spacerParagraph(points){const D=window.docx;return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(Math.max(.5,points)),lineRule:D.LineRuleType.EXACTLY},children:[new D.TextRun({text:'',font:'宋体',size:2})]})}
+function spacerParagraph(points){const D=window.docx;return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(Math.max(.5,points)),lineRule:D.LineRuleType.EXACT},children:[new D.TextRun({text:'',font:'宋体',size:2})]})}
 async function readDocxPart(blob,name){const buf=new Uint8Array(await blob.arrayBuffer()),td=new TextDecoder();for(let i=0;i+30<buf.length;i++){if(buf[i]!==80||buf[i+1]!==75||buf[i+2]!==3||buf[i+3]!==4)continue;const method=buf[i+8]|buf[i+9]<<8,csize=(buf[i+18]|buf[i+19]<<8|buf[i+20]<<16|buf[i+21]<<24)>>>0,nlen=buf[i+26]|buf[i+27]<<8,elen=buf[i+28]|buf[i+29]<<8,nm=td.decode(buf.subarray(i+30,i+30+nlen));if(nm!==name)continue;const start=i+30+nlen+elen,body=buf.subarray(start,start+csize);if(method===0)return td.decode(body);return await new Response(new Blob([body]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()}return null}
 async function buildWord(showStatus=true){
   if(!docData||busy&&showStatus)return;if(showStatus)setStatus('正在生成 Word…');await ensureDocx();const D=window.docx,mode=docData.mode&&docData.mode!=='auto'?docData.mode:$('docMode').value,keep=$('keepPages').checked;
@@ -551,13 +625,18 @@ async function buildWord(showStatus=true){
     const children=[],ps=group.entries[0].ps;
     group.entries.forEach((entry,pi)=>{
       if(pi>0&&keep&&!crossPageMerges.has(entry.pd.page))children.push(new D.Paragraph({children:[new D.PageBreak()]}));
+      const floats=floatingImageBlocks(entry.pd,entry.ps),floated=new Set(),fit=pageFitScale(entry.pd,entry.ps);
+      if(floats.length){
+        for(const b of entry.pd.blocks)if(b.type==='image'&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y))floated.add(b);
+        for(const f of floats)children.push(f);
+      }
       const blocks=entry.pd.blocks;
       blocks.forEach((b,bi)=>{
         if(b.type==='table'){
-          normalizeTable(b);tableCount++;merged+=b.cells.filter(c=>c.rowSpan>1||c.colSpan>1).length;if(Number(b.spaceBefore)>.5)children.push(spacerParagraph(b.spaceBefore));children.push(tableBlock(b,entry.ps));if(bi===blocks.length-1||blocks[bi+1].type==='table')children.push(spacerParagraph(.5));
+          normalizeTable(b);tableCount++;merged+=b.cells.filter(c=>c.rowSpan>1||c.colSpan>1).length;if(Number(b.spaceBefore)>.5)children.push(spacerParagraph(b.spaceBefore*fit));children.push(tableBlock(b,entry.ps,fit));if(bi<blocks.length-1&&blocks[bi+1].type==='table')children.push(spacerParagraph(.5*fit));
         }else if(b.type==='image'){
-          if(b.dataUrl)children.push(imageBlock(b,entry.ps));
-        }else{charCount+=String(b.text||'').length;children.push(paragraphBlock(b,mode))}
+          if(b.dataUrl&&!floated.has(b))children.push(imageBlock(b,entry.ps));
+        }else{charCount+=String(b.text||'').length;children.push(paragraphBlock(b,mode,entry.ps,fit))}
       });
     });
     const landscape=ps.widthPt>ps.heightPt,sizeWidth=landscape?ps.heightPt:ps.widthPt,sizeHeight=landscape?ps.widthPt:ps.heightPt;
