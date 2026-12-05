@@ -47,7 +47,7 @@ label{display:block;font-size:13px;font-weight:600;margin:12px 0 5px}input,selec
       <select id="docMode"><option value="auto">自动识别（推荐）</option><option value="exam">试卷 / 答题卡</option><option value="table">表格 / 报表</option><option value="invoice">发票 / 单据</option><option value="contract">合同 / 协议</option></select>
       <label class="check"><input id="aiBoost" type="checkbox" checked> AI 智能增强：扫描件 / 印章页 / 复杂表格自动调用视觉模型校对（需配置 API）</label>
       <label class="check"><input id="forceVision" type="checkbox"> 强制逐页 AI 视觉识别（每页都调用模型，较慢）</label>
-      <label class="check"><input id="keepPages" type="checkbox" checked> 按原 PDF 分页保留</label>
+      <label class="check"><input id="keepPages" type="checkbox"> 严格按原 PDF 逐页强制分页（内容密集时可能产生空白续页，一般不勾选）</label>
       <label class="check"><input id="fitOversize" type="checkbox" checked> 图片型超大页面归一到标准纸张（等比缩放，避免印章 / 二维码超出可视区）</label>
       <div class="status" id="status"></div>
       <div id="progress" class="progress"><div class="progress-head"><span id="stage">准备中…</span><span id="percent">0%</span></div><div class="track"><div class="bar" id="bar"></div></div><div class="log" id="log"></div></div>
@@ -168,7 +168,7 @@ function pageSetupKey(ps){return[ps.widthPt,ps.heightPt].map(v=>Math.round(v/2))
 let pdfDoc=null,fileName='',pageCount=0,currentPage=0,docData=null,previewUrls={},lastBlob=null,lastOutName='',busy=false;
 let selection={tableId:null,cells:new Set(),last:null};
 function newApi(){return{provider:'agnes',model:'agnes-2.5-flash',customModel:'',baseUrl:PROVIDERS.agnes.baseUrl,apiKey:'',enabled:true}}
-function defaultConfig(){return{apis:[newApi()],docMode:'auto',keepPages:true,forceVision:false,aiBoost:true,fitOversize:true}}
+function defaultConfig(){return{apis:[newApi()],docMode:'auto',keepPages:false,forceVision:false,aiBoost:true,fitOversize:true}}
 function loadConfig(){try{const c=JSON.parse(localStorage.getItem(STORAGE_KEY)||'null');if(c&&Array.isArray(c.apis)&&c.apis.length)return Object.assign(defaultConfig(),c)}catch(e){}return defaultConfig()}
 let cfg=loadConfig();
 function providerOptions(sel){return Object.keys(PROVIDERS).map(k=>'<option value="'+k+'"'+(k===sel?' selected':'')+'>'+esc(PROVIDERS[k].name)+'</option>').join('')}
@@ -177,7 +177,7 @@ function renderApiList(){
   $('apiList').innerHTML=cfg.apis.map((a,i)=>'<div class="api-item" data-i="'+i+'"><div class="api-head"><strong>API '+(i+1)+'</strong><label class="check" style="margin:0;font-size:12px"><input type="checkbox" class="api-enabled"'+(a.enabled!==false?' checked':'')+'>启用</label><span class="spacer"></span><button class="btn btn-mini api-remove">删除</button></div><label>供应商</label><select class="api-provider">'+providerOptions(a.provider)+'</select><label>视觉模型</label><select class="api-model">'+modelOptions(a.provider,a.model)+'</select><label>自定义模型名称</label><input class="api-custom-model" value="'+esc(a.customModel)+'"'+(a.model==='__custom__'?'':' placeholder="选择“自定义模型…”后填写"')+'><label>API 地址</label><input class="api-base-url" spellcheck="false" value="'+esc(a.baseUrl)+'"><label>API Key</label><div class="api-row"><input class="api-key" type="password" spellcheck="false" value="'+esc(a.apiKey)+'"><button class="btn btn-mini api-toggle">显示</button></div></div>').join('');
 }
 function syncApiFromDom(){document.querySelectorAll('.api-item').forEach((el,i)=>{const a=cfg.apis[i];if(!a)return;a.enabled=el.querySelector('.api-enabled').checked;a.provider=el.querySelector('.api-provider').value;a.model=el.querySelector('.api-model').value;a.customModel=el.querySelector('.api-custom-model').value.trim();a.baseUrl=el.querySelector('.api-base-url').value.trim();a.apiKey=el.querySelector('.api-key').value.trim()})}
-function restoreUI(){renderApiList();$('docMode').value=cfg.docMode||'auto';$('keepPages').checked=cfg.keepPages!==false;$('forceVision').checked=!!cfg.forceVision;$('aiBoost').checked=cfg.aiBoost!==false;$('fitOversize').checked=cfg.fitOversize!==false}
+function restoreUI(){renderApiList();$('docMode').value=cfg.docMode||'auto';$('keepPages').checked=cfg.keepPages===true;$('forceVision').checked=!!cfg.forceVision;$('aiBoost').checked=cfg.aiBoost!==false;$('fitOversize').checked=cfg.fitOversize!==false}
 function saveConfig(show){syncApiFromDom();cfg.docMode=$('docMode').value;cfg.keepPages=$('keepPages').checked;cfg.forceVision=$('forceVision').checked;cfg.aiBoost=$('aiBoost')?$('aiBoost').checked:true;cfg.fitOversize=$('fitOversize')?$('fitOversize').checked:true;try{localStorage.setItem(STORAGE_KEY,JSON.stringify(cfg));if(show)setStatus('配置已保存。','ok')}catch(e){if(show)setStatus('保存失败：'+e.message,'err')}}
 function setStatus(msg,cls){$('status').textContent=msg||'';$('status').className='status'+(cls?' '+cls:'')}
 function logLine(s){$('log').textContent+=s+'\n';$('log').scrollTop=$('log').scrollHeight}
