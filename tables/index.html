@@ -230,6 +230,54 @@ async function loadFile(file){
 
 function mul(a,b){return[a[0]*b[0]+a[2]*b[1],a[1]*b[0]+a[3]*b[1],a[0]*b[2]+a[2]*b[3],a[1]*b[2]+a[3]*b[3],a[0]*b[4]+a[2]*b[5]+a[4],a[1]*b[4]+a[3]*b[5]+a[5]]}
 function apply(m,x,y){return[m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5]]}
+// PDF 字体的 ToUnicode 映射偶尔写错（典型：印章里「庆市」被映成「尺5」）。
+// 同一印章的相邻行往往是同一句式的两个版本，可按「同字体、相近高度、等长、
+// 个别字符不同」的平行行互相校正：只复制夹在汉字之间的数字所在短段，
+// 其余差异（真正的不同机构名）保持原样。此规则只依赖坐标与字形，不认文件名。
+function correctTextMapping(items){
+  const cjk=ch=>/[\u3400-\u9fff]/.test(ch),digit=ch=>/^[0-9]$/.test(ch);
+  const sorted=items.filter(it=>String(it.text||'').replace(/\s/g,'')!=='').sort((a,b)=>a.cy-b.cy||a.x-b.x);
+  const rows=[];
+  for(const it of sorted){let r=rows[rows.length-1];
+    if(!r||Math.abs(it.cy-r.cy)>Math.max(2,Math.min(it.fontSize,r.fontSize)*.38)){r={cy:it.cy,fontSize:it.fontSize,arr:[]};rows.push(r)}
+    else r.cy=(r.cy*r.arr.length+it.cy)/(r.arr.length+1);
+    r.arr.push(it)}
+  for(const r of rows)r.arr.sort((a,b)=>a.x-b.x);
+  let fixed=0;
+  for(let i=0;i<rows.length;i++)for(let j=0;j<rows.length;j++){
+    if(i===j)continue;const A=rows[i],B=rows[j];
+    if(Math.abs(A.cy-B.cy)>Math.max(A.fontSize,B.fontSize)*3)continue;
+    if(A.arr.length<4||A.arr.length!==B.arr.length)continue;
+    const as=A.arr.map(x=>String(x.text||'')),bs=B.arr.map(x=>String(x.text||''));
+    if(as.some(s=>s.length!==1)||bs.some(s=>s.length!==1))continue;
+    let anchors=0;for(let k=0;k<as.length;k++)if(as[k]===bs[k])anchors++;
+    if(anchors<2)continue;
+    let start=0;
+    while(start<as.length){
+      if(as[start]===bs[start]){start++;continue}
+      let end=start;while(end<as.length&&as[end]!==bs[end])end++;
+      const run=end-start;
+      if(run<=3){
+        // 只处理「夹在汉字之间的孤立数字」，编号/日期/金额里的数字不碰
+        const numAt=(whole,off,other)=>{for(let t=off;t<off+run;t++)if(digit(whole[t])){
+          const g=k=>String((k>=0&&k<other.length)?other[k]:'');
+          if(cjk(whole[t-1]||'')&&cjk(whole[t+1]||'')&&cjk(g(t))&&cjk(g(t+1)))return true}return false};
+        const badA=numAt(as,start,bs),badB=numAt(bs,start,as);
+        if(badA||badB){const bad=badA?A:B,good=badA?B:A;
+          for(let k=start;k<end;k++)if(cjk(String(good.arr[k].text))){bad.arr[k].text=good.arr[k].text;bad.arr[k]._corrected=true;as[k]=bs[k]=good.arr[k].text;fixed++}
+      }}
+      start=end;
+    }
+  }
+  return fixed;
+}
+// 中文排版：括号紧邻汉字/数字时用全角；英文段落不受影响。
+function normalizeCjkPunctuation(s){
+  return String(s||'')
+    .replace(/([\u3400-\u9fff])\s*\((?=[0-9\u3400-\u9fff])/g,'$1（')
+    .replace(/([0-9\u3400-\u9fff])\)(?=\s|$|[\u3400-\u9fff，。；：、])/g,'$1）')
+    .replace(/([\u3400-\u9fff（）])\s+(?=[\u3400-\u9fff（）])/g,'$1');
+}
 async function extractPageGeometry(pageNo){
   const page=await pdfDoc.getPage(pageNo+1),vp=page.getViewport({scale:1}),O=pdfjsLib.OPS;
   const [tc,ol]=await Promise.all([page.getTextContent(),page.getOperatorList()]);
@@ -271,6 +319,7 @@ async function extractPageGeometry(pageNo){
       const m=pdfjsLib.Util.transform(vp.transform,cur),pts=[apply(m,0,0),apply(m,1,0),apply(m,0,1),apply(m,1,1)],xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);images.push({x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys),objId:a[0]});
     }
   }
+  const fixed=correctTextMapping(items);if(fixed)logLine('第 '+(pageNo+1)+' 页按同页平行行校正 '+fixed+' 个字体映射错字。');
   return{pageNo,width:vp.width,height:vp.height,items,lines,images,vectorRects};
 }
 function median(a){if(!a.length)return 0;const b=a.slice().sort((x,y)=>x-y),m=b.length>>1;return b.length%2?b[m]:(b[m-1]+b[m])/2}
@@ -374,7 +423,11 @@ function groupTextLines(items){
   for(const l of lines){l.items.sort((a,b)=>a.x-b.x);l.height=Math.max(...l.items.map(i=>i.fontSize));l.cy=l.y+l.height/2}return lines;
 }
 function joinLineItems(items){
-  items=items.slice().sort((a,b)=>a.x-b.x);let s='';for(let i=0;i<items.length;i++){const it=items[i],t=String(it.text||'').replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g,'$1');if(!s){s=t;continue}const prev=items[i-1],g=it.x-(prev.x+prev.w),cjk=/[\u3400-\u9fff]/.test(prev.text)&&/[\u3400-\u9fff]/.test(it.text),threshold=cjk?Math.max(.5,it.fontSize*.25):Math.max(1.5,it.fontSize*.16);if(g>threshold)s+=' ';s+=t}return s.replace(/\s+/g,' ').trim();
+  items=items.slice().sort((a,b)=>a.x-b.x);let s='';for(let i=0;i<items.length;i++){const it=items[i],t=String(it.text||'').replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g,'$1');if(!s){s=t;continue}const prev=items[i-1],g=it.x-(prev.x+prev.w),cjk=/[\u3400-\u9fff]/.test(prev.text)&&/[\u3400-\u9fff]/.test(it.text),threshold=cjk?Math.max(.5,it.fontSize*.25):Math.max(1.5,it.fontSize*.16);if(g>threshold)s+=' ';s+=t}
+  // PDF 中文排版自带较宽字距，按字符间隙推断的空格经常是假的；
+  // 汉字之间、以及全角括号与汉字之间的推断空格一律去掉。
+  s=s.replace(/([\u3400-\u9fff（）])\s+(?=[\u3400-\u9fff（）])/g,'$1');
+  return normalizeCjkPunctuation(s.replace(/\s+/g,' ').trim());
 }
 function textOutsideTables(geo,tables){return geo.items.filter(it=>!tables.some(t=>it.cx>t.x&&it.cx<t.x+t.width&&it.cy>t.y&&it.cy<t.y+t.height))}
 function detectUnruledTables(lines,mode,pageW){
@@ -399,9 +452,13 @@ function linesToParagraphs(lines,geo,mode){
   const isHeading=l=>{const t=joinLineItems(l.items);return(t.length<=45&&!/[。；]$/.test(t)&&(l.height>body*1.18||l.items.some(i=>i.bold)&&t.length<30))};
   const isClause=t=>/^(?:第[一二三四五六七八九十百零\d]+[条条款章]|[(（][一二三四五六七八九十\d]+[)）]|\d{1,3}[.．、])/.test(t);
   const alignFor=l=>{if(Math.abs((l.x+l.w/2)-geo.width/2)<18)return'center';if((maxX-(l.x+l.w)<24&&l.x-minX>24)||(l.x>geo.width*.55&&l.x+l.w>geo.width*.6))return'right';return'left'};
-  const flush=()=>{if(!cur)return;const all=cur.lines.flatMap(l=>l.items),style=dominantTextStyle(all);cur.text=cur.lines.map(l=>joinLineItems(l.items)).join(' ').replace(/\s+/g,' ').trim();cur.height=cur.y1-cur.y;cur.font=style.font;cur.fontSize=style.fontSize;cur.bold=style.bold;cur.italic=style.italic;const lineMinX=Math.min(...cur.lines.map(l=>l.x)),lineMaxX=Math.max(...cur.lines.map(l=>l.x+l.w));cur.indentLeft=Math.max(0,lineMinX-minX);cur.indentRight=Math.max(0,maxX-lineMaxX);cur.centerShift=cur.align==='center'?(lineMinX+lineMaxX)/2-(minX+maxX)/2:0;cur.firstLineIndent=Math.max(0,cur.lines[0].x-lineMinX);if(cur.lines.length>1){const gaps=cur.lines.slice(1).map((l,i)=>l.y-cur.lines[i].y).filter(g=>g>0);if(gaps.length)cur.lineHeight=gaps.reduce((s,g)=>s+g,0)/gaps.length}if(!cur.lineHeight)cur.lineHeight=cur.lines.length===1?Math.max(style.fontSize,cur.height):style.fontSize*1.2;if(cur.text)out.push(cur);cur=null};
+  const flush=()=>{if(!cur)return;const all=cur.lines.flatMap(l=>l.items),style=dominantTextStyle(all);cur.text=normalizeCjkPunctuation(cur.lines.map(l=>joinLineItems(l.items)).join(' ').replace(/\s+/g,' ').trim());cur.height=cur.y1-cur.y;cur.font=style.font;cur.fontSize=style.fontSize;cur.bold=style.bold;cur.italic=style.italic;const lineMinX=Math.min(...cur.lines.map(l=>l.x)),lineMaxX=Math.max(...cur.lines.map(l=>l.x+l.w));cur.indentLeft=Math.max(0,lineMinX-minX);cur.indentRight=Math.max(0,maxX-lineMaxX);cur.centerShift=cur.align==='center'?(lineMinX+lineMaxX)/2-(minX+maxX)/2:0;cur.firstLineIndent=Math.max(0,cur.lines[0].x-lineMinX);if(cur.lines.length>1){const gaps=cur.lines.slice(1).map((l,i)=>l.y-cur.lines[i].y).filter(g=>g>0);if(gaps.length)cur.lineHeight=gaps.reduce((s,g)=>s+g,0)/gaps.length}if(!cur.lineHeight)cur.lineHeight=cur.lines.length===1?Math.max(style.fontSize,cur.height):style.fontSize*1.2;if(cur.text)out.push(cur);cur=null};
   for(const l of lines){const text=joinLineItems(l.items);if(!text)continue;if(l.y>geo.height-70&&/^(?:第\s*)?\d{1,3}(?:\s*页)?(?:[\/／共]\s*\d{1,3})?$/.test(text.replace(/\s/g,'')))continue;const heading=isHeading(l),clause=isClause(text),gap=cur?l.y-(cur.y1):0,align=alignFor(l);
-    if(cur&&(heading||clause&&/[。；]$/.test(cur.text)||gap>Math.max(5,body*.95)||cur.heading&&!heading||Math.abs(l.x-cur.lines[cur.lines.length-1].x)>geo.width*.25))flush();
+    // 只有行距接近单倍字高时才合并为一段；印章落款、日期、说明文字虽然
+    // x 接近，但纵向相隔数行，合并会让整段被一个大段前距顶到下一页。
+    const lastLine=cur&&cur.lines[cur.lines.length-1];
+    const lineGap=lastLine?l.y-lastLine.y:0;
+    if(cur&&(heading||clause&&/[。；]$/.test(cur.text)||gap>Math.max(5,body*.95)||lineGap>Math.max(8,(lastLine.height||body)*1.1)||cur.heading&&!heading||Math.abs(l.x-cur.lines[cur.lines.length-1].x)>geo.width*.25))flush();
     if(!cur)cur={type:'paragraph',id:uid(),text:'',style:heading?'title':clause?'clause':'body',align,indent:clamp(Math.round((l.x-minX)/body),0,8),bold:heading,x:l.x,y:l.y,width:l.w,lines:[l],y1:l.y+l.height,heading};
     else{cur.lines.push(l);cur.width=Math.max(cur.width,l.x+l.w-cur.x);cur.y1=l.y+l.height;if(cur.lines.length===1)cur.align=align}
   }
@@ -536,7 +593,7 @@ function extractSideBySideTables(lines,geo){
 }
 async function reconstructNativePage(pageNo,mode){
   const geo=await extractPageGeometry(pageNo),ruled=findRuledTables(geo),tables=ruled.map(g=>buildRuledTable(geo,g));
-  const pageArea=geo.width*geo.height,seenImages=new Set(),sealItems=new Set(),sealLineRects=[],imageBlocks=[];let background=null,scannedGrid=null;
+  const pageArea=geo.width*geo.height,seenImages=new Set(),sealLinesKept=[],sealLineRects=[],imageBlocks=[];let background=null,scannedGrid=null;
   const bg=geo.images.find(im=>im.w*im.h>pageArea*.8);if(bg){try{const dataUrl=await imageObjectToDataUrl(pageNo,bg.objId,2400);if(dataUrl)background={dataUrl,x:bg.x,y:bg.y,width:bg.w,height:bg.h}}catch(e){}}
   if(background){
     const grid=await analyzeBackgroundGrid(background.dataUrl);
@@ -550,7 +607,7 @@ async function reconstructNativePage(pageNo,mode){
   if(mode==='contract'){const sig=extractSideBySideTables(lines,geo);lines=sig.lines;tables.push(...sig.tables)}tables.sort((a,b)=>a.y-b.y||a.x-b.x);
   for(const im of geo.images){if(im===bg)continue;const area=im.w*im.h;if(area<400)continue;if(tables.some(t=>im.x+im.w/2>t.x&&im.x+im.w/2<t.x+t.width&&im.y+im.h/2>t.y&&im.y+im.h/2<t.y+t.height))continue;if(area>=pageArea*.08&&geo.items.some(it=>it.cx>im.x&&it.cx<im.x+im.w&&it.cy>im.y&&it.cy<im.y+im.h))continue;const key=[im.x,im.y,im.w,im.h].map(v=>Math.round(v/2)).join(',');if(seenImages.has(key))continue;seenImages.add(key);try{let dataUrl=await imageDataUrlFor(pageNo,im,geo.width,geo.height,im.w<260?1800:1400),kind=await classifyImageKind(dataUrl,im.w,im.h),sealText='';if(kind==='seal'){dataUrl=await extractRedPixels(dataUrl);const its=geo.items.filter(it=>it.cx>=im.x-10&&it.cx<=im.x+im.w+10&&it.cy>=im.y-10&&it.cy<=im.y+im.h+10),dateLike=t=>/^\s*\d{4}[-\/.年]\d{1,2}[-\/.月]\d{1,2}\s*日?\s*$/.test(String(t||'').trim()),sealLines=groupTextLines(its).filter(l=>!/发证时间/.test(joinLineItems(l.items))&&!dateLike(joinLineItems(l.items)));sealText=sealLines.map(l=>joinLineItems(l.items)).join(' ');
       for(const l of sealLines){const arr=l.items.filter(it=>String(it.text||'').trim());if(!arr.length)continue;const fs=Math.max(1,...arr.map(it=>Number(it.fontSize)||12)),pad=fs*.55,lx=Math.min(...arr.map(it=>Number(it.x)||0)),ly=Math.min(...arr.map(it=>Number(it.y)||0)),rx=Math.max(...arr.map(it=>(Number(it.x)||0)+(Number(it.w)||fs))),by=Math.max(...arr.map(it=>(Number(it.y)||0)+(Number(it.h)||fs)));sealLineRects.push({x:Math.max(0,lx-pad),y:Math.max(0,ly-pad),x1:Math.min(geo.width,rx+pad),y1:Math.min(geo.height,by+pad)})}
-      sealLines.forEach(l=>l.items.forEach(it=>{if(!dateLike(it.text))sealItems.add(it)}))}imageBlocks.push({id:uid(),type:'image',kind,sealText,dataUrl,x:im.x,y:im.y,width:im.w,height:im.h,widthCm:im.w/PT_PER_CM,heightCm:im.h/PT_PER_CM})}catch(e){}}
+      sealLines.filter(l=>l.items.some(it=>String(it.text||'').trim()&&!dateLike(it.text))).forEach(l=>sealLinesKept.push(l))}imageBlocks.push({id:uid(),type:'image',kind,sealText,dataUrl,x:im.x,y:im.y,width:im.w,height:im.h,widthCm:im.w/PT_PER_CM,heightCm:im.h/PT_PER_CM})}catch(e){}}
   // 矢量示意图（试卷几何图、流程图、签名笔画等）由 constructPath 绘制，既不是图像
   // XObject 也不是文字，旧逻辑会整块丢弃。把不属于表格线、不与文字或已有图像重叠的
   // 路径簇按原坐标栅格化后作为图片块放回；整页位图页已包含全部像素，无需重复处理。
@@ -578,11 +635,15 @@ async function reconstructNativePage(pageNo,mode){
     }
     if(clusters.length)logLine('第 '+(pageNo+1)+' 页检测到 '+clusters.length+' 处矢量图形，已按原坐标栅格化保留。');
   }
-  if(sealLineRects.length){
+  // 印章上的黑色文字属于 PDF 文字层，必须保留为可编辑文字；早期版本把它们
+  // 从文字层删掉再加像素叠层，虽然视觉接近，却丢了这些字的可编辑性。
+  // 现在仅当同一行文字无法从文字层可靠还原（无文本项、全部被其它块吸收）时，
+  // 才退回按原页面墨迹生成透明叠层。
+  const sealTextAlive=sealLinesKept.some(l=>l.items.some(it=>String(it.text||'').trim()));
+  if(!sealTextAlive&&sealLineRects.length){
     const ink=await extractSealInk(pageNo,geo,sealLineRects);
-    if(ink){imageBlocks.push({id:uid(),type:'image',kind:'sealInk',dataUrl:ink.dataUrl,x:ink.x,y:ink.y,width:ink.width,height:ink.height,widthCm:ink.width/PT_PER_CM,heightCm:ink.height/PT_PER_CM,zIndex:3});logLine('第 '+(pageNo+1)+' 页印章上的黑色文字按原页面墨迹保留（透明叠层，不遮挡印章与正文）。')}
+    if(ink){imageBlocks.push({id:uid(),type:'image',kind:'sealInk',dataUrl:ink.dataUrl,x:ink.x,y:ink.y,width:ink.width,height:ink.height,widthCm:ink.width/PT_PER_CM,heightCm:ink.height/PT_PER_CM,zIndex:3});logLine('第 '+(pageNo+1)+' 页印章上的黑色文字无文字层，按原页面墨迹保留。')}
   }
-  if(sealItems.size){remaining=remaining.filter(it=>!sealItems.has(it));lines=groupTextLines(remaining)}
   const paragraphs=linesToParagraphs(lines,geo,mode),blocks=[...tables,...paragraphs,...imageBlocks].sort((a,b)=>(a.y||0)-(b.y||0)||(a.x||0)-(b.x||0));
   blocks.sort((a,b)=>(a.y||0)-(b.y||0)||(a.x||0)-(b.x||0));
   if(scannedGrid)for(const b of blocks)b._absPos=true;
@@ -859,7 +920,19 @@ function pageFitScale(pd,ps){
     let top=Infinity,bottom=-Infinity;
     for(const b of blocks){if(b.type==='image'&&Number.isFinite(b.x)&&Number.isFinite(b.y))continue;if(!Number.isFinite(b.y))continue;const h=Number.isFinite(b.height)?b.height:b.type==='table'&&Array.isArray(b.rowHeights)?b.rowHeights.reduce((s,v)=>s+(Number(v)||0),0):(Number(b.fontSize)||10.5)*1.2;top=Math.min(top,b.y);bottom=Math.max(bottom,b.y+h)}
     if(!Number.isFinite(top))return 1;
-    const need=bottom-Math.min(top,ps.topPt);return need>avail?clamp(avail/need,.7,1):1;
+    // Word 的段前距从页面上边距之后开始累加；加上每个精确行高的实际占用，
+    // 才是真实的流式高度。只看内容跨度会漏算印章/落款等覆盖文字的段落高度，
+    // 导致最后一段被挤到下一页。
+    let flow=0;
+    for(const b of blocks){
+      if(b.type==='image'&&Number.isFinite(b.x)&&Number.isFinite(b.y))continue;
+      flow+=Math.max(0,Number(b.spaceBefore)||0);
+      if(b.type==='table'&&Array.isArray(b.rowHeights))flow+=b.rowHeights.reduce((s,v)=>s+(Number(v)||0),0);
+      else flow+=Math.max((Number(b.fontSize)||10.5)*1.2,Number(b.lineHeight)||0);
+    }
+    const need=Math.max(bottom-Math.min(top,ps.topPt),flow);
+    // 预留边距与浮动图片锚点的误差余量，避免导出 PDF 时末尾段落溢出到下一页
+    return need>avail*.92?clamp(avail*.92/need,.65,1):1;
   }
   let need=1;
   for(const b of blocks){
