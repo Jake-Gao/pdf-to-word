@@ -503,13 +503,17 @@ function buildScannedGridTable(geo,grid){
   for(const cell of t.cells){
     const its=cell.__items||[];delete cell.__items;cell.text=cellText(its);cell.sourceText=cell.text;
     if(!its.length)continue;const style=dominantTextStyle(its);cell.font=style.font;cell.fontSize=style.fontSize;cell.bold=style.bold;cell.italic=style.italic;
-    const left=xs[cell.c],right=xs[cell.c+cell.colSpan],spanW=Math.max(1,right-left),cellCenter=(left+right)/2;
-    const positions=its.map(i=>Number.isFinite(Number(i.x))?Number(i.x):(Number(i.cx)||0)).filter(Number.isFinite);
-    const textLeft=Math.min(...positions),textRight=Math.max(...positions)+style.fontSize*.8,textCenter=(textLeft+textRight)/2;
-    const long=String(cell.text||'').length>18,centered=!long&&its.every(i=>Math.abs(i.cx-cellCenter)<spanW*.16);
-    cell.margins=centered?{top:2,bottom:2,left:0,right:0}:{top:2,bottom:2,left:clamp(textLeft-left,0,spanW*(long?.04:.22)),right:3};
-    cell.verticalAlign='center';if(centered)cell.align='center';
-    if(long){const need=estimateTextWidth(cell.text,style.fontSize),avail=Math.max(20,spanW-cell.margins.left-cell.margins.right-2);if(need>avail)cell.fontSize=style.fontSize*clamp(avail/need,.85,1)}
+    const left=xs[cell.c],right=xs[cell.c+cell.colSpan],spanW=Math.max(1,right-left);
+    const textLeft=Math.min(...its.map(i=>Number(i.x)||0));
+    // 一律用「源文字 x − 格线 x」设置左内边距，而不是把单元格判成居中：
+    // Word 的字宽与 PDF 常有差异（尤其数字串），居中会让文字整体偏移几 pt，
+    // 偏左的长编号甚至会被误判为居中而右移几十 pt。长文本仍限额，避免撑出框线。
+    const long=String(cell.text||'').length>18;
+    cell.margins={top:2,bottom:2,left:clamp(Math.max(0,textLeft-left),0,spanW*(long?.12:.35)),right:3};
+    cell.verticalAlign='center';cell.align='left';
+    // 跨列长句要放回源 x，但 Word 对「中文＋数字」会自动加间距，比 PDF 稍宽；
+    // 与其把左内边距压小造成整句左移，宁可在确实放不下时轻微缩小该格字号（下限 82%）。
+    if(long){const need=estimateTextWidth(cell.text,style.fontSize)*1.08,avail=Math.max(20,spanW-cell.margins.left-cell.margins.right-6);if(need>avail)cell.fontSize=style.fontSize*clamp(avail/need,.82,1)}
   }
   return t;
 }
