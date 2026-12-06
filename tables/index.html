@@ -241,8 +241,14 @@ async function extractPageGeometry(pageNo){
     const t=pdfjsLib.Util.transform(vp.transform,it.transform),w=Math.abs((it.width||0)*(vp.scale||1)),h=Math.abs(it.height||Math.abs(t[3])||10),x=t[4],y=t[5]-h;
     items.push({text:it.str,x,y,w,h,cx:x+w/2,cy:y+h/2,fontSize:h,fontName:it.fontName||'',font:fi.font,bold:fi.bold,italic:fi.italic});
   }
-  let cur=[1,0,0,1,0,0],stack=[],pending=null;const lines=[],images=[];
-  const addPath=path=>{if(!path)return;for(const s of path.segments){const dx=s.x1-s.x0,dy=s.y1-s.y0;if(Math.abs(dy)<=Math.max(1,Math.abs(dx)*.012)&&Math.abs(dx)>=8)lines.push({horizontal:true,pos:(s.y0+s.y1)/2,min:Math.min(s.x0,s.x1),max:Math.max(s.x0,s.x1)});else if(Math.abs(dx)<=Math.max(1,Math.abs(dy)*.012)&&Math.abs(dy)>=8)lines.push({horizontal:false,pos:(s.x0+s.x1)/2,min:Math.min(s.y0,s.y1),max:Math.max(s.y0,s.y1)})}};
+  let cur=[1,0,0,1,0,0],stack=[],pending=null;const lines=[],images=[],vectorRects=[];
+  const addPath=path=>{
+    if(!path||!path.segments.length)return;
+    for(const s of path.segments){const dx=s.x1-s.x0,dy=s.y1-s.y0;if(Math.abs(dy)<=Math.max(1,Math.abs(dx)*.012)&&Math.abs(dx)>=8)lines.push({horizontal:true,pos:(s.y0+s.y1)/2,min:Math.min(s.x0,s.x1),max:Math.max(s.x0,s.x1)});else if(Math.abs(dx)<=Math.max(1,Math.abs(dy)*.012)&&Math.abs(dy)>=8)lines.push({horizontal:false,pos:(s.x0+s.x1)/2,min:Math.min(s.y0,s.y1),max:Math.max(s.y0,s.y1)})}
+    const xs=path.segments.flatMap(s=>[s.x0,s.x1]),ys=path.segments.flatMap(s=>[s.y0,s.y1]);
+    const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+    if(x1-x0>3&&y1-y0>3)vectorRects.push({x:x0,y:y0,w:x1-x0,h:y1-y0});
+  };
   const args=ol.fnArray,data=ol.argsArray;
   for(let i=0;i<args.length;i++){
     const op=args[i],a=data[i]||[];
@@ -265,7 +271,7 @@ async function extractPageGeometry(pageNo){
       const m=pdfjsLib.Util.transform(vp.transform,cur),pts=[apply(m,0,0),apply(m,1,0),apply(m,0,1),apply(m,1,1)],xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);images.push({x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys),objId:a[0]});
     }
   }
-  return{pageNo,width:vp.width,height:vp.height,items,lines,images};
+  return{pageNo,width:vp.width,height:vp.height,items,lines,images,vectorRects};
 }
 function median(a){if(!a.length)return 0;const b=a.slice().sort((x,y)=>x-y),m=b.length>>1;return b.length%2?b[m]:(b[m-1]+b[m])/2}
 function clusterLines(lines,tol){
@@ -545,6 +551,33 @@ async function reconstructNativePage(pageNo,mode){
   for(const im of geo.images){if(im===bg)continue;const area=im.w*im.h;if(area<400)continue;if(tables.some(t=>im.x+im.w/2>t.x&&im.x+im.w/2<t.x+t.width&&im.y+im.h/2>t.y&&im.y+im.h/2<t.y+t.height))continue;if(area>=pageArea*.08&&geo.items.some(it=>it.cx>im.x&&it.cx<im.x+im.w&&it.cy>im.y&&it.cy<im.y+im.h))continue;const key=[im.x,im.y,im.w,im.h].map(v=>Math.round(v/2)).join(',');if(seenImages.has(key))continue;seenImages.add(key);try{let dataUrl=await imageDataUrlFor(pageNo,im,geo.width,geo.height,im.w<260?1800:1400),kind=await classifyImageKind(dataUrl,im.w,im.h),sealText='';if(kind==='seal'){dataUrl=await extractRedPixels(dataUrl);const its=geo.items.filter(it=>it.cx>=im.x-10&&it.cx<=im.x+im.w+10&&it.cy>=im.y-10&&it.cy<=im.y+im.h+10),dateLike=t=>/^\s*\d{4}[-\/.年]\d{1,2}[-\/.月]\d{1,2}\s*日?\s*$/.test(String(t||'').trim()),sealLines=groupTextLines(its).filter(l=>!/发证时间/.test(joinLineItems(l.items))&&!dateLike(joinLineItems(l.items)));sealText=sealLines.map(l=>joinLineItems(l.items)).join(' ');
       for(const l of sealLines){const arr=l.items.filter(it=>String(it.text||'').trim());if(!arr.length)continue;const fs=Math.max(1,...arr.map(it=>Number(it.fontSize)||12)),pad=fs*.55,lx=Math.min(...arr.map(it=>Number(it.x)||0)),ly=Math.min(...arr.map(it=>Number(it.y)||0)),rx=Math.max(...arr.map(it=>(Number(it.x)||0)+(Number(it.w)||fs))),by=Math.max(...arr.map(it=>(Number(it.y)||0)+(Number(it.h)||fs)));sealLineRects.push({x:Math.max(0,lx-pad),y:Math.max(0,ly-pad),x1:Math.min(geo.width,rx+pad),y1:Math.min(geo.height,by+pad)})}
       sealLines.forEach(l=>l.items.forEach(it=>{if(!dateLike(it.text))sealItems.add(it)}))}imageBlocks.push({id:uid(),type:'image',kind,sealText,dataUrl,x:im.x,y:im.y,width:im.w,height:im.h,widthCm:im.w/PT_PER_CM,heightCm:im.h/PT_PER_CM})}catch(e){}}
+  // 矢量示意图（试卷几何图、流程图、签名笔画等）由 constructPath 绘制，既不是图像
+  // XObject 也不是文字，旧逻辑会整块丢弃。把不属于表格线、不与文字或已有图像重叠的
+  // 路径簇按原坐标栅格化后作为图片块放回；整页位图页已包含全部像素，无需重复处理。
+  if(!background&&(geo.vectorRects||[]).length){
+    const ov=(a,b)=>{const w=Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x),h=Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y);return w>0&&h>0?(w*h)/(a.w*a.h):0};
+    const candidates=geo.vectorRects.filter(r=>{
+      if(r.w<6||r.h<6||r.w*r.h<120||r.w*r.h>pageArea*.5)return false;
+      if(tables.some(t=>t.width>0&&t.height>0&&ov(r,{x:t.x,y:t.y,w:t.width,h:t.height})>.6))return false;
+      if(geo.items.some(it=>Number(it.w)>0&&Number(it.h)>0&&ov(r,it)>.55))return false;
+      if(geo.images.some(im=>im.w>0&&im.h>0&&ov(r,im)>.5))return false;
+      return true;
+    });
+    const clusters=[];
+    for(const r of candidates.sort((a,b)=>a.y-b.y||a.x-b.x)){
+      const g=clusters.find(m=>r.x<m.x+m.w+12&&r.x+r.w+12>m.x&&r.y<m.y+m.h+12&&r.y+r.h+12>m.y);
+      if(g){g.x=Math.min(g.x,r.x);g.y=Math.min(g.y,r.y);g.x1=Math.max(g.x1,r.x+r.w);g.y1=Math.max(g.y1,r.y+r.h);g.w=g.x1-g.x;g.h=g.y1-g.y}
+      else clusters.push({x:r.x,y:r.y,x1:r.x+r.w,y1:r.y+r.h,w:r.w,h:r.h});
+    }
+    for(const g of clusters){
+      const pad=2,x0=Math.max(0,g.x-pad),y0=Math.max(0,g.y-pad),x1=Math.min(geo.width,g.x1+pad),y1=Math.min(geo.height,g.y1+pad);
+      if(x1<=x0||y1<=y0)continue;
+      try{const dataUrl=await cropImage(pageNo,[x0/geo.width,y0/geo.height,(x1-x0)/geo.width,(y1-y0)/geo.height],1200);
+        if(dataUrl)imageBlocks.push({id:uid(),type:'image',kind:'vectorArt',dataUrl,x:x0,y:y0,width:x1-x0,height:y1-y0,widthCm:(x1-x0)/PT_PER_CM,heightCm:(y1-y0)/PT_PER_CM});
+      }catch(e){}
+    }
+    if(clusters.length)logLine('第 '+(pageNo+1)+' 页检测到 '+clusters.length+' 处矢量图形，已按原坐标栅格化保留。');
+  }
   if(sealLineRects.length){
     const ink=await extractSealInk(pageNo,geo,sealLineRects);
     if(ink){imageBlocks.push({id:uid(),type:'image',kind:'sealInk',dataUrl:ink.dataUrl,x:ink.x,y:ink.y,width:ink.width,height:ink.height,widthCm:ink.width/PT_PER_CM,heightCm:ink.height/PT_PER_CM,zIndex:3});logLine('第 '+(pageNo+1)+' 页印章上的黑色文字按原页面墨迹保留（透明叠层，不遮挡印章与正文）。')}
@@ -764,61 +797,60 @@ function tableBlock(t,ps,scale=1){
   const borders=t.border===false?Object.fromEntries(['top','left','bottom','right','insideHorizontal','insideVertical'].map(k=>[k,{style:'nil',size:0,color:'FFFFFF'}])):undefined;
   return new D.Table({width:{size:tableWidthTwips,type:D.WidthType.DXA},indent:{size:ptToTwips(Math.max(0,(Number(t.x)||0)-ps.leftPt)),type:D.WidthType.DXA},columnWidths:colW,layout:D.TableLayoutType.FIXED,borders,rows});
 }
-function backgroundImageRun(bg,ps){
+function backgroundImageRun(bg,ps,z){
   const D=window.docx,width=Math.max(1,Math.round(ps.widthPt*96/72)),height=Math.max(1,Math.round(ps.heightPt*96/72));
-  return new D.ImageRun({data:dataUrlToBytes(bg.dataUrl),transformation:{width,height},type:'png',altText:{title:'页面背景',description:'原 PDF 页面背景与边框',name:'页面背景'},floating:{horizontalPosition:{relative:D.HorizontalPositionRelativeFrom?.PAGE||'page',offset:0},verticalPosition:{relative:D.VerticalPositionRelativeFrom?.PAGE||'page',offset:0},wrap:{type:D.TextWrappingType?.NONE||'none'},behindDocument:true,allowOverlap:true,lockAnchor:true,zIndex:0}});
+  // zIndex 必须显式给非零值：docx 8.5.0 在 zIndex 为假值时会退化成「图片高度 EMU」
+  // （整页背景就是 7848600），这个巨大的 relativeHeight 会让整页背景排到所有印章之上，
+  // 在部分编辑器里把印章 / 二维码盖成「只剩一半」。背景永远拿全文档最小的层号。
+  return new D.ImageRun({data:dataUrlToBytes(bg.dataUrl),transformation:{width,height},type:'png',altText:{title:'页面背景',description:'原 PDF 页面背景与边框',name:'页面背景'},floating:{horizontalPosition:{relative:D.HorizontalPositionRelativeFrom?.PAGE||'page',offset:0},verticalPosition:{relative:D.VerticalPositionRelativeFrom?.PAGE||'page',offset:0},wrap:{type:D.TextWrappingType?.NONE||'none'},behindDocument:true,allowOverlap:true,lockAnchor:true,zIndex:z||1}});
 }
 function backgroundBlock(bg,ps){
   const D=window.docx;return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACT},children:[backgroundImageRun(bg,ps)]});
 }
-// Word 的编辑视图对「同一页多个浮于文字上方的小图片」并不可靠：多个锚点共用一个
-// 1pt 行高的段落、重复 docPr id、锁定纵横比，都会让它把图片压扁或只画出上半部分，
-// 而同一份文件导出 PDF 又是完整的。扫描/图片型页面本来就有一张整页背景图且显示稳定，
-// 因此把印章、二维码、签名、墨迹按源 PDF 坐标烘焙进这张图，只保留一个衬于文字下方的
-// 浮动图片：编辑视图、打印、导出 PDF 三者看到的就是同一套像素，不会再出现半枚印章。
-// 该逻辑只看「有没有整页背景」和图片自身的坐标/尺寸，不依赖文件名、页数或页面结构。
-async function composePageBackground(pd,ps){
-  const bg=pd&&pd.background;if(!bg||!bg.dataUrl)return;
-  const imgs=(pd.blocks||[]).filter(b=>b.type==='image'&&b.dataUrl&&!b._composited);
-  if(!imgs.length)return;
-  const load=async u=>{const im=new Image();im.src=u;await im.decode();return im};
-  let base;try{base=await load(bg.dataUrl)}catch(e){logLine('第 '+pd.page+' 页背景解码失败，保留独立浮动图片：'+e.message);return}
-  const cv=document.createElement('canvas');cv.width=base.naturalWidth;cv.height=base.naturalHeight;
-  const ctx=cv.getContext('2d');ctx.drawImage(base,0,0);
-  const sx=cv.width/Math.max(1,ps.widthPt),sy=cv.height/Math.max(1,ps.heightPt);
-  const numOr=(v,f)=>{const n=Number(v);return Number.isFinite(n)?n:(Number.isFinite(Number(f))?Number(f):0)};
-  let baked=0;imgs.sort((a,b)=>(Number(a.zIndex)||1)-(Number(b.zIndex)||1));
-  for(const b of imgs){
-    const bb=Array.isArray(b.bbox)?b.bbox:null;
-    const x=numOr(b.x,bb?Number(bb[0])*ps.widthPt:0),y=numOr(b.y,bb?Number(bb[1])*ps.heightPt:0);
-    const w=numOr(b.width,bb?Number(bb[2])*ps.widthPt:0),h=numOr(b.height,bb?Number(bb[3])*ps.heightPt:0);
-    if(!(w>0&&h>0))continue;
-    try{const im=await load(b.dataUrl);ctx.drawImage(im,Math.round(x*sx),Math.round(y*sy),Math.max(1,Math.round(w*sx)),Math.max(1,Math.round(h*sy)));b._composited=true;baked++}catch(e){}
-  }
-  if(baked){pd.background={...bg,dataUrl:cv.toDataURL('image/png')};logLine('第 '+pd.page+' 页：'+baked+' 个印章 / 二维码 / 图片按原坐标合成到整页图层，避免 Word 浮动图片显示不全。')}
+// OOXML 的 z-order 是「文档级」的：relativeHeight 在整个 .docx 里必须能区分每个浮动对象。
+// 每次生成 Word 时重置计数，按实际绘制顺序分配严格递增的层号：整页背景最底，普通图片居中，
+// 压在印章上的印刷墨迹最上。这样任何一页、任何类型的 PDF 都不会出现层号冲突。
+let drawingZ=0;
+function orderedImageRuns(pd,ps){
+  const out=[];
+  if(pd.background&&pd.background.dataUrl){try{out.push(backgroundImageRun(pd.background,ps,++drawingZ))}catch(e){}}
+  const imgs=(pd.blocks||[]).filter(b=>b.type==='image'&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y));
+  const ordered=[...imgs.filter(b=>b.kind!=='sealInk'),...imgs.filter(b=>b.kind==='sealInk')];
+  for(const b of ordered){try{out.push(floatingImageRun(b,ps,++drawingZ))}catch(e){}}
+  return out;
+}
+// docx 8.5.0 的 DocProperties 每次都从 1 重新计数（wp:docPr id 全是 1），
+// pic:cNvPr id 恒为 0，违反 OOXML「同一文档内绘图对象 ID 唯一」的约束。
+// Word 自身能容忍，但第三方编辑器会据此把多个浮动对象混成一个、只渲染出其中一部分。
+// 序列化前遍历文档对象树统一重编号，对任意 PDF、任意图片数量都生效，与样本无关。
+function normalizeDrawingIds(root){
+  const seen=new WeakSet(),has=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);let wp=0,pic=0;
+  const walk=o=>{
+    if(!o||typeof o!=='object'||seen.has(o)||ArrayBuffer.isView(o)||(typeof ArrayBuffer!=='undefined'&&o instanceof ArrayBuffer)||(typeof Blob!=='undefined'&&o instanceof Blob))return;seen.add(o);
+    const r=o.root;
+    if(r&&typeof r==='object'&&!Array.isArray(r)){
+      if(r.id&&typeof r.id==='object'&&r.id.key==='id'&&has(r,'name')&&has(r,'title')&&Number.isFinite(r.id.value))r.id.value=++wp;
+      else if(typeof r.id==='number'&&has(r,'name')&&has(r,'descr'))r.id=++pic;
+    }
+    for(const k of Object.keys(o)){const v=o[k];if(v&&typeof v==='object')walk(v)}
+  };
+  walk(root);return{wp,pic};
 }
 function imageSize(b,ps){const widthPt=Number(b.width)||(Array.isArray(b.bbox)?b.bbox[2]*ps.widthPt:0),heightPt=Number(b.height)||(Array.isArray(b.bbox)?b.bbox[3]*ps.heightPt:0);return{width:Math.max(1,Math.round(widthPt*96/72)),height:Math.max(1,Math.round(heightPt*96/72))}}
-function imageMeta(b){const type=String(b.dataUrl||'').startsWith('data:image/jpeg')?'jpg':'png',label={seal:'印章',sealInk:'印章文字',signature:'签名',logo:'标志',illustration:'插图'}[b.kind]||'图片';return{type,altText:{title:label,description:b.sealText?label+'：'+b.sealText:label,name:label}}}
-function floatingImageRun(b,ps){
+function imageMeta(b){const type=String(b.dataUrl||'').startsWith('data:image/jpeg')?'jpg':'png',label={seal:'印章',sealInk:'印章文字',signature:'签名',logo:'标志',illustration:'插图',vectorArt:'矢量插图'}[b.kind]||'图片';return{type,altText:{title:label,description:b.sealText?label+'：'+b.sealText:label,name:label}}}
+function floatingImageRun(b,ps,z){
   const D=window.docx,{type,altText}=imageMeta(b),size=imageSize(b,ps);
-  return new D.ImageRun({data:dataUrlToBytes(b.dataUrl),transformation:size,type,altText,floating:{horizontalPosition:{relative:D.HorizontalPositionRelativeFrom?.PAGE||'page',offset:Math.max(0,Math.round((Number(b.x)||0)*12700))},verticalPosition:{relative:D.VerticalPositionRelativeFrom?.PAGE||'page',offset:Math.max(0,Math.round((Number(b.y)||0)*12700))},wrap:{type:D.TextWrappingType?.NONE||'none'},behindDocument:false,allowOverlap:true,lockAnchor:true,zIndex:Number(b.zIndex)||1}});
+  return new D.ImageRun({data:dataUrlToBytes(b.dataUrl),transformation:size,type,altText,floating:{horizontalPosition:{relative:D.HorizontalPositionRelativeFrom?.PAGE||'page',offset:Math.max(0,Math.round((Number(b.x)||0)*12700))},verticalPosition:{relative:D.VerticalPositionRelativeFrom?.PAGE||'page',offset:Math.max(0,Math.round((Number(b.y)||0)*12700))},wrap:{type:D.TextWrappingType?.NONE||'none'},behindDocument:b.kind==='vectorArt',allowOverlap:true,lockAnchor:true,zIndex:z||Number(b.zIndex)||2}});
 }
 function inlineImageRun(b,ps){const {type,altText}=imageMeta(b);return new window.docx.ImageRun({data:dataUrlToBytes(b.dataUrl),transformation:imageSize(b,ps),type,altText})}
 function imageBlock(b,ps){
   const D=window.docx;
-  if(Number.isFinite(b.x)&&Number.isFinite(b.y))return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACT},children:[floatingImageRun(b,ps)]});
+  if(Number.isFinite(b.x)&&Number.isFinite(b.y))return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACT},children:[floatingImageRun(b,ps,++drawingZ)]});
   return new D.Paragraph({alignment:D.AlignmentType.CENTER,spacing:{before:ptToTwips(b.spaceBefore||0),after:ptToTwips(b.spaceAfter||0)},children:[inlineImageRun(b,ps)]});
 }
-function floatingImageRuns(pd,ps){
-  const runs=[];
-  if(pd.background&&pd.background.dataUrl){try{runs.push(backgroundImageRun(pd.background,ps))}catch(e){}}
-  for(const b of pd.blocks||[])if(b.type==='image'&&!b._composited&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y)){try{runs.push(floatingImageRun(b,ps))}catch(e){}}
-  return runs;
-}
+function floatingImageRuns(pd,ps){return orderedImageRuns(pd,ps)}
 function floatingImageBlocks(pd,ps){
-  const D=window.docx,runs=[];
-  if(pd.background&&pd.background.dataUrl){try{runs.push(backgroundImageRun(pd.background,ps))}catch(e){}}
-  for(const b of pd.blocks||[])if(b.type==='image'&&!b._composited&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y)){try{runs.push(floatingImageRun(b,ps))}catch(e){}}
+  const D=window.docx,runs=orderedImageRuns(pd,ps);
   return runs.length?[new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACT},children:runs})]:[];
 }
 function pageFitScale(pd,ps){
@@ -843,13 +875,12 @@ function measurePageSetup(){return pageSetupFor(docData&&docData.pages[0])}
 function spacerParagraph(points){const D=window.docx;return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(Math.max(.5,points)),lineRule:D.LineRuleType.EXACT},children:[new D.TextRun({text:'',font:'宋体',size:2})]})}
 async function readDocxPart(blob,name){const buf=new Uint8Array(await blob.arrayBuffer()),td=new TextDecoder();for(let i=0;i+30<buf.length;i++){if(buf[i]!==80||buf[i+1]!==75||buf[i+2]!==3||buf[i+3]!==4)continue;const method=buf[i+8]|buf[i+9]<<8,csize=(buf[i+18]|buf[i+19]<<8|buf[i+20]<<16|buf[i+21]<<24)>>>0,nlen=buf[i+26]|buf[i+27]<<8,elen=buf[i+28]|buf[i+29]<<8,nm=td.decode(buf.subarray(i+30,i+30+nlen));if(nm!==name)continue;const start=i+30+nlen+elen,body=buf.subarray(start,start+csize);if(method===0)return td.decode(body);return await new Response(new Blob([body]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()}return null}
 async function buildWord(showStatus=true){
-  if(!docData||busy&&showStatus)return;if(showStatus)setStatus('正在生成 Word…');await ensureDocx();const D=window.docx,mode=docData.mode&&docData.mode!=='auto'?docData.mode:$('docMode').value,keep=$('keepPages').checked;
+  if(!docData||busy&&showStatus)return;drawingZ=0;if(showStatus)setStatus('正在生成 Word…');await ensureDocx();const D=window.docx,mode=docData.mode&&docData.mode!=='auto'?docData.mode:$('docMode').value,keep=$('keepPages').checked;
   const fitOversize=cfg.fitOversize!==false&&(!$('fitOversize')||$('fitOversize').checked);
   if(fitOversize)for(const pd of docData.pages||[]){const k=oversizePageScale(pd);if(k<1){scalePageData(pd,k);logLine('第 '+pd.page+' 页为图片型超大页面，已等比归一为 '+Math.round(pd.width)+'×'+Math.round(pd.height)+' pt，印章 / 二维码按原相对位置完整保留。')}}
   mergeCrossPageTables(docData);const crossPageMerges=new Set(docData.crossPageMerges||[]);
   let tableCount=0,merged=0,charCount=0;
   const entries=docData.pages.filter(pd=>!(pd._crossPageMerged&&pd.blocks.length===0)).map(pd=>{applyBlockSpacing(pd);const ps=pageSetupFor(pd);return{pd,ps,key:pageSetupKey(ps,pd.pageNumber)}}),groups=[];
-  for(const entry of entries){try{await composePageBackground(entry.pd,entry.ps)}catch(e){logLine('第 '+entry.pd.page+' 页整页图层合成失败：'+e.message)}}
   for(const entry of entries){const last=groups[groups.length-1];if(last&&last.key===entry.key)last.entries.push(entry);else groups.push({key:entry.key,entries:[entry]})}
   const sections=groups.map(group=>{
     const children=[],ps=group.entries[0].ps;
@@ -875,7 +906,17 @@ async function buildWord(showStatus=true){
     return section;
   });
   const doc=new D.Document({styles:{default:{document:{run:{font:'宋体',size:21},paragraph:{spacing:{before:0,after:0,line:240}}}}},sections});
-  const blob=await D.Packer.toBlob(doc),xml=await readDocxPart(blob,'word/document.xml');if(xml&&/<w:tc>\s*<w:r[ >]/.test(xml))throw new Error('结构自检失败：表格单元格缺少段落包裹');lastBlob=blob;lastOutName=(docData.name||'转换结果').replace(/\.pdf$/i,'')+'.docx';$('downloadBtn').textContent='下载 Word';$('outName').textContent=lastOutName+' · '+tableCount+' 个表格 · '+merged+' 个合并单元格 · '+charCount+' 字';$('result').classList.add('show');
+  const ids=normalizeDrawingIds(doc);
+  const blob=await D.Packer.toBlob(doc),xml=await readDocxPart(blob,'word/document.xml');
+  if(xml&&/<w:tc>\s*<w:r[ >]/.test(xml))throw new Error('结构自检失败：表格单元格缺少段落包裹');
+  if(xml){
+    const docIds=[...xml.matchAll(/<wp:docPr id="(\d+)"/g)].map(m=>Number(m[1]));
+    const zs=[...xml.matchAll(/relativeHeight="(\d+)"/g)].map(m=>Number(m[1]));
+    if(docIds.length&&new Set(docIds).size!==docIds.length)throw new Error('结构自检失败：绘图对象 ID 重复');
+    if(zs.length&&new Set(zs).size!==zs.length)throw new Error('结构自检失败：浮动图片叠放层次重复');
+    logLine('OOXML 结构自检：'+docIds.length+' 个绘图对象 ID 唯一、'+zs.length+' 个浮动层号唯一（重编号 '+ids.wp+' 个 docPr / '+ids.pic+' 个 cNvPr）。');
+  }
+  lastBlob=blob;lastOutName=(docData.name||'转换结果').replace(/\.pdf$/i,'')+'.docx';$('downloadBtn').textContent='下载 Word';$('outName').textContent=lastOutName+' · '+tableCount+' 个表格 · '+merged+' 个合并单元格 · '+charCount+' 字';$('result').classList.add('show');
   if(showStatus)setStatus('Word 已更新。表格 '+tableCount+' 个，合并单元格 '+merged+' 个。','ok');return blob;
 }
 $('buildBtn').onclick=()=>buildWord(true);
