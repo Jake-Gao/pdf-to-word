@@ -771,6 +771,32 @@ function backgroundImageRun(bg,ps){
 function backgroundBlock(bg,ps){
   const D=window.docx;return new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACT},children:[backgroundImageRun(bg,ps)]});
 }
+// Word 的编辑视图对「同一页多个浮于文字上方的小图片」并不可靠：多个锚点共用一个
+// 1pt 行高的段落、重复 docPr id、锁定纵横比，都会让它把图片压扁或只画出上半部分，
+// 而同一份文件导出 PDF 又是完整的。扫描/图片型页面本来就有一张整页背景图且显示稳定，
+// 因此把印章、二维码、签名、墨迹按源 PDF 坐标烘焙进这张图，只保留一个衬于文字下方的
+// 浮动图片：编辑视图、打印、导出 PDF 三者看到的就是同一套像素，不会再出现半枚印章。
+// 该逻辑只看「有没有整页背景」和图片自身的坐标/尺寸，不依赖文件名、页数或页面结构。
+async function composePageBackground(pd,ps){
+  const bg=pd&&pd.background;if(!bg||!bg.dataUrl)return;
+  const imgs=(pd.blocks||[]).filter(b=>b.type==='image'&&b.dataUrl&&!b._composited);
+  if(!imgs.length)return;
+  const load=async u=>{const im=new Image();im.src=u;await im.decode();return im};
+  let base;try{base=await load(bg.dataUrl)}catch(e){logLine('第 '+pd.page+' 页背景解码失败，保留独立浮动图片：'+e.message);return}
+  const cv=document.createElement('canvas');cv.width=base.naturalWidth;cv.height=base.naturalHeight;
+  const ctx=cv.getContext('2d');ctx.drawImage(base,0,0);
+  const sx=cv.width/Math.max(1,ps.widthPt),sy=cv.height/Math.max(1,ps.heightPt);
+  const numOr=(v,f)=>{const n=Number(v);return Number.isFinite(n)?n:(Number.isFinite(Number(f))?Number(f):0)};
+  let baked=0;imgs.sort((a,b)=>(Number(a.zIndex)||1)-(Number(b.zIndex)||1));
+  for(const b of imgs){
+    const bb=Array.isArray(b.bbox)?b.bbox:null;
+    const x=numOr(b.x,bb?Number(bb[0])*ps.widthPt:0),y=numOr(b.y,bb?Number(bb[1])*ps.heightPt:0);
+    const w=numOr(b.width,bb?Number(bb[2])*ps.widthPt:0),h=numOr(b.height,bb?Number(bb[3])*ps.heightPt:0);
+    if(!(w>0&&h>0))continue;
+    try{const im=await load(b.dataUrl);ctx.drawImage(im,Math.round(x*sx),Math.round(y*sy),Math.max(1,Math.round(w*sx)),Math.max(1,Math.round(h*sy)));b._composited=true;baked++}catch(e){}
+  }
+  if(baked){pd.background={...bg,dataUrl:cv.toDataURL('image/png')};logLine('第 '+pd.page+' 页：'+baked+' 个印章 / 二维码 / 图片按原坐标合成到整页图层，避免 Word 浮动图片显示不全。')}
+}
 function imageSize(b,ps){const widthPt=Number(b.width)||(Array.isArray(b.bbox)?b.bbox[2]*ps.widthPt:0),heightPt=Number(b.height)||(Array.isArray(b.bbox)?b.bbox[3]*ps.heightPt:0);return{width:Math.max(1,Math.round(widthPt*96/72)),height:Math.max(1,Math.round(heightPt*96/72))}}
 function imageMeta(b){const type=String(b.dataUrl||'').startsWith('data:image/jpeg')?'jpg':'png',label={seal:'印章',sealInk:'印章文字',signature:'签名',logo:'标志',illustration:'插图'}[b.kind]||'图片';return{type,altText:{title:label,description:b.sealText?label+'：'+b.sealText:label,name:label}}}
 function floatingImageRun(b,ps){
@@ -786,13 +812,13 @@ function imageBlock(b,ps){
 function floatingImageRuns(pd,ps){
   const runs=[];
   if(pd.background&&pd.background.dataUrl){try{runs.push(backgroundImageRun(pd.background,ps))}catch(e){}}
-  for(const b of pd.blocks||[])if(b.type==='image'&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y)){try{runs.push(floatingImageRun(b,ps))}catch(e){}}
+  for(const b of pd.blocks||[])if(b.type==='image'&&!b._composited&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y)){try{runs.push(floatingImageRun(b,ps))}catch(e){}}
   return runs;
 }
 function floatingImageBlocks(pd,ps){
   const D=window.docx,runs=[];
   if(pd.background&&pd.background.dataUrl){try{runs.push(backgroundImageRun(pd.background,ps))}catch(e){}}
-  for(const b of pd.blocks||[])if(b.type==='image'&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y)){try{runs.push(floatingImageRun(b,ps))}catch(e){}}
+  for(const b of pd.blocks||[])if(b.type==='image'&&!b._composited&&b.dataUrl&&Number.isFinite(b.x)&&Number.isFinite(b.y)){try{runs.push(floatingImageRun(b,ps))}catch(e){}}
   return runs.length?[new D.Paragraph({spacing:{before:0,after:0,line:ptToTwips(1),lineRule:D.LineRuleType.EXACT},children:runs})]:[];
 }
 function pageFitScale(pd,ps){
@@ -823,6 +849,7 @@ async function buildWord(showStatus=true){
   mergeCrossPageTables(docData);const crossPageMerges=new Set(docData.crossPageMerges||[]);
   let tableCount=0,merged=0,charCount=0;
   const entries=docData.pages.filter(pd=>!(pd._crossPageMerged&&pd.blocks.length===0)).map(pd=>{applyBlockSpacing(pd);const ps=pageSetupFor(pd);return{pd,ps,key:pageSetupKey(ps,pd.pageNumber)}}),groups=[];
+  for(const entry of entries){try{await composePageBackground(entry.pd,entry.ps)}catch(e){logLine('第 '+entry.pd.page+' 页整页图层合成失败：'+e.message)}}
   for(const entry of entries){const last=groups[groups.length-1];if(last&&last.key===entry.key)last.entries.push(entry);else groups.push({key:entry.key,entries:[entry]})}
   const sections=groups.map(group=>{
     const children=[],ps=group.entries[0].ps;
